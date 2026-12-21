@@ -1,0 +1,15 @@
+[Unit]
+Description=Install PTZ controller config from the boot partition
+ConditionPathExists=|/boot/firmware/ptz-controller.yaml
+ConditionPathExists=|/boot/ptz-controller.yaml
+DefaultDependencies=no
+After=local-fs.target
+Before=ptz-controller.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/ptz-install-boot-config
+
+[Install]
+WantedBy=multi-user.target

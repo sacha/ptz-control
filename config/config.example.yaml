@@ -1,0 +1,177 @@
+# ptz-controller example. Installed at /etc/ptz-controller/config.yaml.
+#
+# Axis and button codes are NOT filled in. No published Linux evdev map for the
+# Logitech G Farm Sim / Saitek Heavy Equipment side panel was found. The USB id
+# 0738:2218 (Mad Catz "Saitek Side Panel Control Deck", SDL usb_ids.h
+# USB_PRODUCT_MADCATZ_SAITEK_SIDE_PANEL_CONTROL_DECK) only identifies the device.
+#
+# On the Pi:
+#   ptz-controller --dump-devices
+# Deflect one axis at a time. Put the code that changes into pan/tilt/zoom.
+# Press one button at a time and put that code on a binding below.
+#
+# What the panel actually has (Logitech G Farm Simulator Side Panel page, and a
+# 2020 hands-on note at
+# https://forum.keyboardmaestro.com/t/logitech-heavy-equipment-side-panel-the-ultimate-customized-usb-input-device/18668):
+#   - one loader stick with three axes: horizontal, vertical, and twist
+#   - a mode switch on the stick. In the game this swaps what the axes do.
+#     It is a button (plus a hardware mute toggle). It is not three more axes.
+#   - 25+ momentary buttons. Four switch-shaped keys are still momentary buttons.
+#   - a detent dial at the lower left that sends a button per click, per
+#     direction. It is not an analog focus rocker. Do not map a focus axis.
+# Product copy: https://www.logitechg.com/en-gb/shop/p/farm-simulator-side-panel
+#
+# Positive pan is camera right, positive tilt is up, positive zoom (twist) is tele.
+# Set invert after you see which way the live values move.
+
+joystick:
+  # Substring of the evdev name from --dump-devices. Event numbers move; by-id does not.
+  name_contains: "Side Panel"
+  path: null
+  # How often to resend pan/tilt/zoom while the stick is held, and a latched iris/focus.
+  repeat_hz: 10
+  pan:
+    code: null
+    invert: false
+    deadzone: 0.08
+    expo: 0.3
+  tilt:
+    code: null
+    invert: false
+    deadzone: 0.08
+    expo: 0.3
+  zoom:
+    code: null
+    invert: false
+    deadzone: 0.10
+    expo: 0.2
+
+outputs:
+  # Enable any combination. Two serial protocols cannot share one port.
+  # DTECH DT-5119 (Amazon B076WVFXN8) is an FTDI FT232. Raspberry Pi OS uses
+  # the in-tree ftdi_sio driver, so the port is /dev/ttyUSB* or, stably,
+  # /dev/serial/by-id/usb-FTDI_FT232R_USB_UART_<serial>-if00-port0
+  # Pelco-D electrical default is 2400 8N1 (Pelco-D Protocol Manual). Many
+  # cameras are reconfigured to 9600; match the camera, not this file.
+  pelco_serial:
+    enabled: false
+    port: /dev/ttyUSB0
+    baud: 2400
+    address: 1
+    pan_speed_max: 63
+    tilt_speed_max: 63
+    zoom_speed_max: 3
+    focus_speed: 2
+  visca_serial:
+    enabled: false
+    port: /dev/ttyUSB0
+    baud: 9600
+    address: 1
+    # Sony defaults: pan 0x18, tilt 0x14, zoom variable 0..7.
+    pan_speed_max: 24
+    tilt_speed_max: 20
+    zoom_speed_max: 7
+  # Sony VISCA over IP: UDP 52381, address byte fixed at 0x81.
+  visca_ip:
+    enabled: false
+    host: 192.0.2.40
+    port: 52381
+    pan_speed_max: 24
+    tilt_speed_max: 20
+    zoom_speed_max: 7
+
+# Companion 5.1 HTTP remote control (not /press/bank, and not /api/v2):
+#   POST /api/location/<page>/<row>/<column>/press
+# Page is 1-based. Row and column are 0-based.
+# https://companion.free/user-guide/v5.1/remote-control/http-remote-control/
+# That API has no key. Set authorization only for a reverse proxy.
+companion:
+  timeout_seconds: 2
+  connections:
+    main:
+      host: 127.0.0.1
+      port: 8000
+      scheme: http
+      authorization: null
+  actions:
+    example:
+      connection: main
+      page: 1
+      row: 0
+      column: 2
+      endpoint: press
+
+# Bindings with code: null are templates. They are skipped until you set a code.
+# Lens actions (iris/focus drive) must be edge: hold, or edge: press with pulse_ms,
+# so a stop is sent on release. The panel has no focus or iris axis.
+buttons:
+  - name: preset-1-recall
+    code: null
+    edge: press
+    action: ptz:preset_recall
+    preset: 1
+  - name: preset-1-store
+    code: null
+    edge: press
+    action: ptz:preset_store
+    preset: 1
+  - name: white-balance-auto
+    code: null
+    edge: press
+    action: ptz:wb_auto
+  - name: white-balance-one-push
+    code: null
+    edge: press
+    action: ptz:wb_one_push
+  - name: iris-open
+    code: null
+    edge: hold
+    action: ptz:iris_open
+  - name: iris-close
+    code: null
+    edge: hold
+    action: ptz:iris_close
+  - name: iris-auto
+    code: null
+    edge: press
+    action: ptz:iris_auto
+  - name: focus-far
+    code: null
+    edge: hold
+    action: ptz:focus_far
+  - name: focus-near
+    code: null
+    edge: hold
+    action: ptz:focus_near
+  - name: focus-auto
+    code: null
+    edge: press
+    action: ptz:focus_auto
+  - name: focus-one-push
+    code: null
+    edge: press
+    action: ptz:focus_one_push
+  - name: menu
+    code: null
+    edge: press
+    action: ptz:menu_toggle
+  - name: home
+    code: null
+    edge: press
+    action: ptz:home
+  - name: companion-example
+    code: null
+    edge: press
+    action: companion:example
+  # Detent dial: one code per direction, from --dump-devices. A short pulse,
+  # because a dial click is not a held rocker.
+  - name: dial-focus-far
+    code: null
+    edge: press
+    action: ptz:focus_far
+    pulse_ms: 80
+  - name: dial-focus-near
+    code: null
+    edge: press
+    action: ptz:focus_near
+    pulse_ms: 80

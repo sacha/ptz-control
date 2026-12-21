@@ -1,0 +1,156 @@
+"""Turn evdev button edges into Companion calls or local PTZ actions."""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass
+
+logger = logging.getLogger(__name__)
+
+LENS_DIRECTION = {
+    "iris_open": ("iris", 1),
+    "iris_close": ("iris", -1),
+    "focus_far": ("focus", 1),
+    "focus_near": ("focus", -1),
+}
+
+DISCRETE_PTZ = {
+    "preset_store",
+    "preset_recall",
+    "preset_clear",
+    "wb_auto",
+    "wb_one_push",
+    "focus_auto",
+    "focus_manual",
+    "focus_one_push",
+    "iris_auto",
+    "menu_on",
+    "menu_off",
+    "menu_toggle",
+    "home",
+}
+
+
+@dataclass(frozen=True)
+class ButtonBinding:
+    name: str
+    code: int | None
+    edge: str
+    action: str
+    preset: int | None = None
+    pulse_ms: int | None = None
+
+    @property
+    def kind(self) -> str:
+        return self.action.split(":", 1)[0]
+
+    @property
+    def target(self) -> str:
+        return self.action.split(":", 1)[1]
+
+
+class Dispatcher:
+    def __init__(self, bindings: list[ButtonBinding], hub: object, companion: object) -> None:
+        self._hub = hub
+        self._companion = companion
+        self._by_code: dict[int, ButtonBinding] = {}
+        for binding in bindings:
+            if binding.code is None:
+                continue
+            self._by_code[binding.code] = binding
+        self._pulses: list[tuple[float, ButtonBinding]] = []
+
+    def handle_key(self, code: int, value: int, now: float) -> None:
+        # 2 is the kernel auto-repeat. A PTZ binding wants the real edges.
+        if value == 2:
+            return
+        binding = self._by_code.get(code)
+        if binding is None:
+            logger.debug("unbound button code=%s value=%s", code, value)
+            return
+        logger.info(
+            "button name=%s code=%s value=%s action=%s",
+            binding.name,
+            code,
+            value,
+            binding.action,
+        )
+        if binding.kind == "companion":
+            self._companion_edge(binding, value)
+            return
+        if binding.target in LENS_DIRECTION:
+            self._lens_edge(binding, value, now)
+            return
+        if value == 1 and binding.edge in {"press", "down"}:
+            self._discrete(binding)
+        elif value == 0 and binding.edge == "up":
+            self._discrete(binding)
+
+    def poll(self, now: float) -> None:
+        pending: list[tuple[float, ButtonBinding]] = []
+        for due, binding in self._pulses:
+            if due <= now:
+                axis, _direction = LENS_DIRECTION[binding.target]
+                self._set_lens(axis, 0)
+            else:
+                pending.append((due, binding))
+        self._pulses = pending
+
+    def _companion_edge(self, binding: ButtonBinding, value: int) -> None:
+        if binding.edge == "hold":
+            if value == 1:
+                self._companion.trigger(binding.target, endpoint="down")
+            elif value == 0:
+                self._companion.trigger(binding.target, endpoint="up")
+            return
+        if binding.edge in {"press", "down"} and value == 1:
+            self._companion.trigger(binding.target)
+        elif binding.edge == "up" and value == 0:
+            self._companion.trigger(binding.target)
+
+    def _lens_edge(self, binding: ButtonBinding, value: int, now: float) -> None:
+        axis, direction = LENS_DIRECTION[binding.target]
+        if binding.edge == "hold":
+            self._set_lens(axis, direction if value == 1 else 0)
+            return
+        if binding.edge == "press" and value == 1 and binding.pulse_ms:
+            self._set_lens(axis, direction)
+            self._pulses.append((now + binding.pulse_ms / 1000.0, binding))
+
+    def _set_lens(self, axis: str, direction: int) -> None:
+        if axis == "iris":
+            self._hub.set_iris(direction)
+        else:
+            self._hub.set_focus(direction)
+
+    def _discrete(self, binding: ButtonBinding) -> None:
+        name = binding.target
+        hub = self._hub
+        if name == "preset_store":
+            hub.preset_store(binding.preset)
+        elif name == "preset_recall":
+            hub.preset_recall(binding.preset)
+        elif name == "preset_clear":
+            hub.preset_clear(binding.preset)
+        elif name == "wb_auto":
+            hub.white_balance_auto()
+        elif name == "wb_one_push":
+            hub.white_balance_one_push()
+        elif name == "focus_auto":
+            hub.focus_auto()
+        elif name == "focus_manual":
+            hub.focus_manual()
+        elif name == "focus_one_push":
+            hub.focus_one_push()
+        elif name == "iris_auto":
+            hub.iris_auto()
+        elif name == "menu_on":
+            hub.menu(True)
+        elif name == "menu_off":
+            hub.menu(False)
+        elif name == "menu_toggle":
+            hub.menu(None)
+        elif name == "home":
+            hub.home()
+        else:
+            logger.error("unknown ptz action %s", binding.action)

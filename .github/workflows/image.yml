@@ -1,0 +1,68 @@
+name: Image
+
+# Flashable image only. Pull requests run CI (lint and unit tests) and do not build an image.
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: image-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install build headers for evdev
+        run: sudo apt-get update && sudo apt-get install -y gcc libc6-dev
+      - name: Install package
+        run: python -m pip install -e ".[dev]"
+      - name: Lint
+        run: ruff check src tests
+      - name: Unit tests
+        run: pytest
+
+  image:
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache || true
+          df -h
+      - name: Build Raspberry Pi OS Lite image
+        run: sudo bash image/build-image.sh
+      - name: Upload image
+        uses: actions/upload-artifact@v4
+        with:
+          name: ptz-controller-raspios-trixie-arm64-lite
+          path: |
+            dist/*.img.xz
+            dist/*.img.xz.sha256
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+      - name: Attach image to the tag release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          notes="Raspberry Pi OS Lite (64-bit) image with ptz-controller. See the README to flash it and to set the joystick config."
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" dist/*.img.xz dist/*.img.xz.sha256 --clobber
+          else
+            gh release create "$tag" dist/*.img.xz dist/*.img.xz.sha256 --title "$tag" --notes "$notes"
+          fi

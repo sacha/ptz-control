@@ -1,0 +1,19 @@
+#!/bin/bash
+# Copy a config dropped on the boot filesystem before first boot.
+# The boot copy is renamed so a later edit of /etc is not overwritten.
+set -euo pipefail
+
+src=""
+for candidate in /boot/firmware/ptz-controller.yaml /boot/ptz-controller.yaml; do
+  if [[ -f "$candidate" ]]; then
+    src="$candidate"
+    break
+  fi
+done
+if [[ -z "$src" ]]; then
+  exit 0
+fi
+
+install -d -o root -g ptz -m 0750 /etc/ptz-controller
+install -o root -g ptz -m 0640 "$src" /etc/ptz-controller/config.yaml
+mv "$src" "${src}.installed"
