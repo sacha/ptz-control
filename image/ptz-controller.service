@@ -16,6 +16,7 @@ NoNewPrivileges=yes
 ProtectHome=yes
 PrivateTmp=yes
 ProtectSystem=strict
+ReadWritePaths=/etc/ptz-controller
 
 [Install]
 WantedBy=multi-user.target

@@ -14,6 +14,6 @@ if [[ -z "$src" ]]; then
   exit 0
 fi
 
-install -d -o root -g ptz -m 0750 /etc/ptz-controller
-install -o root -g ptz -m 0640 "$src" /etc/ptz-controller/config.yaml
+install -d -o root -g ptz -m 0770 /etc/ptz-controller
+install -o root -g ptz -m 0660 "$src" /etc/ptz-controller/config.yaml
 mv "$src" "${src}.installed"

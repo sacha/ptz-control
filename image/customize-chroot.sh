@@ -27,8 +27,8 @@ fi
 adduser ptz dialout
 adduser ptz input
 
-install -d -o root -g ptz -m 0750 /etc/ptz-controller
-install -o root -g ptz -m 0640 /tmp/ptz-src/config/config.example.yaml /etc/ptz-controller/config.yaml
+install -d -o root -g ptz -m 0770 /etc/ptz-controller
+install -o root -g ptz -m 0660 /tmp/ptz-src/config/config.example.yaml /etc/ptz-controller/config.yaml
 install -m 0755 /tmp/ptz-src/image/ptz-install-boot-config /usr/local/sbin/ptz-install-boot-config
 install -m 0644 /tmp/ptz-src/image/ptz-controller.service /etc/systemd/system/ptz-controller.service
 install -m 0644 /tmp/ptz-src/image/ptz-firstboot.service /etc/systemd/system/ptz-firstboot.service

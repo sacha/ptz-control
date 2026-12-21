@@ -1,15 +1,15 @@
-"""Fan a logical PTZ action out to every enabled protocol."""
+"""Fan a logical PTZ action out to a list of protocol instances.
+
+The running service routes one camera at a time through CameraBank. OutputHub
+remains for callers that intentionally drive several protocol objects together.
+"""
 
 from __future__ import annotations
 
 import logging
 import time
 
-from ptz_controller.config import AppConfig
 from ptz_controller.protocols.base import CameraControl, Motion
-from ptz_controller.protocols.pelco_d import PelcoD
-from ptz_controller.protocols.visca import ViscaSerial
-from ptz_controller.protocols.visca_ip import ViscaIP
 
 logger = logging.getLogger(__name__)
 
@@ -129,46 +129,5 @@ class OutputHub:
                 logger.exception(
                     "output command failed name=%s command=%s",
                     getattr(output, "name", output),
-                    method,
-                )
-
-
-def build_outputs(config: AppConfig) -> list[CameraControl]:
-    outputs: list[CameraControl] = []
-    pelco = config.outputs.pelco_serial
-    if pelco.enabled:
-        outputs.append(
-            PelcoD(
-                address=pelco.address,
-                port=pelco.port,
-                baud=pelco.baud,
-                pan_speed_max=pelco.pan_speed_max,
-                tilt_speed_max=pelco.tilt_speed_max,
-                zoom_speed_max=pelco.zoom_speed_max,
-                focus_speed=pelco.focus_speed,
+                method,
             )
-        )
-    visca = config.outputs.visca_serial
-    if visca.enabled:
-        outputs.append(
-            ViscaSerial(
-                address=visca.address,
-                port=visca.port,
-                baud=visca.baud,
-                pan_speed_max=visca.pan_speed_max,
-                tilt_speed_max=visca.tilt_speed_max,
-                zoom_speed_max=visca.zoom_speed_max,
-            )
-        )
-    ip = config.outputs.visca_ip
-    if ip.enabled:
-        outputs.append(
-            ViscaIP(
-                host=ip.host,
-                port=ip.port,
-                pan_speed_max=ip.pan_speed_max,
-                tilt_speed_max=ip.tilt_speed_max,
-                zoom_speed_max=ip.zoom_speed_max,
-            )
-        )
-    return outputs

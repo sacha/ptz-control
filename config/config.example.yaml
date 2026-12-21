@@ -33,52 +33,75 @@ joystick:
   pan:
     code: null
     invert: false
+    # Raw evdev value that means stopped. null uses the midpoint of the
+    # kernel min and max. The debug page can write the resting raw value here.
+    center: null
     deadzone: 0.08
     expo: 0.3
   tilt:
     code: null
     invert: false
+    center: null
     deadzone: 0.08
     expo: 0.3
   zoom:
     code: null
     invert: false
+    center: null
     deadzone: 0.10
     expo: 0.2
 
-outputs:
-  # Enable any combination. Two serial protocols cannot share one port.
-  # DTECH DT-5119 (Amazon B076WVFXN8) is an FTDI FT232. Raspberry Pi OS uses
-  # the in-tree ftdi_sio driver, so the port is /dev/ttyUSB* or, stably,
-  # /dev/serial/by-id/usb-FTDI_FT232R_USB_UART_<serial>-if00-port0
-  # Pelco-D electrical default is 2400 8N1 (Pelco-D Protocol Manual). Many
-  # cameras are reconfigured to 9600; match the camera, not this file.
-  pelco_serial:
-    enabled: false
-    port: /dev/ttyUSB0
-    baud: 2400
-    address: 1
-    pan_speed_max: 63
-    tilt_speed_max: 63
-    zoom_speed_max: 3
-    focus_speed: 2
-  visca_serial:
-    enabled: false
-    port: /dev/ttyUSB0
-    baud: 9600
-    address: 1
-    # Sony defaults: pan 0x18, tilt 0x14, zoom variable 0..7.
-    pan_speed_max: 24
-    tilt_speed_max: 20
-    zoom_speed_max: 7
-  # Sony VISCA over IP: UDP 52381, address byte fixed at 0x81.
-  visca_ip:
-    enabled: false
+# Cameras this station can select. Put the same list on every Pi.
+# Only the station named by station.serial_owner opens the serial port and
+# sends VISCA-over-IP. The others send camera commands to it over UDP.
+#
+# DTECH DT-5119 (Amazon B076WVFXN8) is an FTDI FT232. Raspberry Pi OS uses
+# ftdi_sio, so the port is /dev/ttyUSB* or, stably,
+# /dev/serial/by-id/usb-FTDI_FT232R_USB_UART_<serial>-if00-port0
+# Pelco-D default is 2400 8N1. Many cameras are set to 9600; match the camera.
+# Two protocols cannot share one serial port. Two addresses of one protocol can.
+#
+# Hollyland Astra P1 is visca_ip on Sony's UDP port 52381. The Astra quick
+# guide does not publish a VISCA, Pelco, or HTTP command for auto-tracking
+# on/off, so this file has no tracking action. 192.0.2.40 is documentation
+# (TEST-NET-1), not a camera on your LAN.
+cameras:
+  - id: astra
+    protocol: visca_ip
     host: 192.0.2.40
     port: 52381
     pan_speed_max: 24
     tilt_speed_max: 20
     zoom_speed_max: 7
+  - id: cam2
+    protocol: pelco_serial
+    address: 2
+    port: /dev/ttyUSB0
+    baud: 2400
+    pan_speed_max: 63
+    tilt_speed_max: 63
+    zoom_speed_max: 3
+    focus_speed: 2
+
+default_camera: astra
+
+# Copy this file to every Pi and change station.id. The Pi whose id equals
+# serial_owner is the one with the USB RS-485 dongle plugged in. serial_host
+# is how the other Pis reach that dongle. listen_host is what the owner binds.
+# There is no shared secret.
+station:
+  id: pi-1
+  serial_owner: pi-1
+  serial_host: 192.0.2.10
+  serial_port: 47000
+  listen_host: 0.0.0.0
+  hold_seconds: 0.4
+
+# Debug page for the LAN. No password. Do not forward this port.
+web:
+  enabled: true
+  host: 0.0.0.0
+  port: 8080
 
 # Companion 5.1 HTTP remote control (not /press/bank, and not /api/v2):
 #   POST /api/location/<page>/<row>/<column>/press
@@ -105,6 +128,16 @@ companion:
 # Lens actions (iris/focus drive) must be edge: hold, or edge: press with pulse_ms,
 # so a stop is sent on release. The panel has no focus or iris axis.
 buttons:
+  - name: camera-astra
+    code: null
+    edge: press
+    action: ptz:select_camera
+    camera: astra
+  - name: camera-2
+    code: null
+    edge: press
+    action: ptz:select_camera
+    camera: cam2
   - name: preset-1-recall
     code: null
     edge: press

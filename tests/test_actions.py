@@ -130,6 +130,22 @@ def test_http_client_posts_documented_press_path():
     ]
 
 
+def test_select_camera_stays_on_the_hub():
+    hub = _Hub()
+
+    def select_camera(camera):
+        hub.calls.append(("select", camera))
+
+    hub.select_camera = select_camera
+    dispatcher = Dispatcher(
+        [ButtonBinding("cam", 30, "press", "ptz:select_camera", camera="astra")],
+        hub,
+        _Companion(),
+    )
+    dispatcher.handle_key(30, 1, now=0)
+    assert hub.calls == [("select", "astra")]
+
+
 def test_hub_fans_out_and_keeps_going_when_one_output_fails(caplog):
     pelco = PelcoD(address=1, writer=(pelco_frames := []).append)
     visca = ViscaSerial(address=1, writer=(visca_frames := []).append)

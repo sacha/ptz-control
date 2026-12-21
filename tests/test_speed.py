@@ -45,6 +45,13 @@ def test_repeat_while_deflected_and_immediate_restart():
     assert restarted is not None and restarted.kind == "move" and restarted.zoom > 0
 
 
+def test_center_calibration_makes_a_resting_offset_read_as_zero():
+    assert normalize_axis(40, 0, 100, invert=False, center=40) == 0.0
+    assert normalize_axis(90, 0, 100, invert=False, center=40) == 1.0
+    assert normalize_axis(15, 0, 100, invert=False, center=40) == -0.5
+    assert shape_axis(normalize_axis(42, 0, 100, invert=False, center=40), 0.08, 0.0) == 0.0
+
+
 def test_normalize_uses_reported_range_and_invert():
     assert normalize_axis(0, 0, 100, invert=False) == -1.0
     assert normalize_axis(100, 0, 100, invert=False) == 1.0

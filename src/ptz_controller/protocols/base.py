@@ -1,7 +1,8 @@
 """Shared motion value and the surface a camera protocol implements.
 
-A new protocol is a class with these methods. OutputHub calls them for every
-enabled output. Unsupported commands should log once and return, not invent bytes.
+A new protocol is a class with these methods. The serial owner calls them for
+the one camera a station has selected. Unsupported commands should log once
+and return, not invent bytes.
 """
 
 from dataclasses import dataclass

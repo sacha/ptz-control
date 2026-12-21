@@ -47,7 +47,7 @@ def main(argv: list[str] | None = None) -> int:
         logger.error("%s", exc)
         return 78
     try:
-        run(config)
+        run(config, args.config)
     except KeyboardInterrupt:
         return 0
     return 0

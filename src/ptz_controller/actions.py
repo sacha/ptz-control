@@ -30,6 +30,24 @@ DISCRETE_PTZ = {
     "home",
 }
 
+# Actions a station may forward to the serial owner. select_camera stays on
+# the station that pressed the button. Lens directions travel inside motion
+# packets, not as actions.
+REMOTE_ACTIONS = frozenset(DISCRETE_PTZ)
+
+# Hollyland Astra P1 auto-tracking is intentionally not a button action.
+# The Astra P1 Quick Guide (English PDF and HL0152) maps IR remote F3 to
+# tracking on and F4 to tracking off, and describes the OSD and the camera's
+# own web page. The HL P1 joystick guide uses that controller's F1/F2 keys.
+# Hollyland's Astra P1 FAQ says tracking disables manual pan/tilt. None of
+# those documents publish a VISCA, Pelco-D, Pelco-P, or HTTP command for the
+# toggle. Other vendors' tracking opcodes are not Astra commands and are not
+# sent. Sources:
+# https://download.hollyland.com/User_manual/Astra%20P1/%5BEnglish%5D%20Astra%20P1%20-%20Quick%20Guide.pdf
+# https://www.prolight.co.uk/files/9003f2be-ca22-4708-b66c-e29e4a1bb4c1/HL0152_Manual.pdf
+# https://download.hollyland.com/User_manual/Astra%20P1/HL%20P1%20PTZ%20Camera%20Joystick%20Controller_QuickGuide_EN.pdf
+# https://www.hollyland.com/support/faq/astra-p1/general-13
+
 
 @dataclass(frozen=True)
 class ButtonBinding:
@@ -39,6 +57,7 @@ class ButtonBinding:
     action: str
     preset: int | None = None
     pulse_ms: int | None = None
+    camera: str | None = None
 
     @property
     def kind(self) -> str:
@@ -152,5 +171,7 @@ class Dispatcher:
             hub.menu(None)
         elif name == "home":
             hub.home()
+        elif name == "select_camera":
+            hub.select_camera(binding.camera)
         else:
             logger.error("unknown ptz action %s", binding.action)

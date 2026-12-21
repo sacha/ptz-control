@@ -23,6 +23,7 @@ import logging
 from collections.abc import Callable
 
 from ptz_controller.protocols.base import Motion
+from ptz_controller.serial_port import SerialPool
 
 logger = logging.getLogger(__name__)
 
@@ -82,6 +83,7 @@ class PelcoD:
         address: int,
         writer: Callable[[bytes], None] | None = None,
         *,
+        pool: SerialPool | None = None,
         port: str | None = None,
         baud: int = 2400,
         pan_speed_max: int = 0x3F,
@@ -107,6 +109,8 @@ class PelcoD:
         self.zoom_speed_max = zoom_speed_max
         self.focus_speed = focus_speed
         self._writer = writer
+        self._pool = pool
+        self._held = False
         self._serial = None
         self._active = False
         self._zoom_speed: int | None = None
@@ -118,6 +122,20 @@ class PelcoD:
         return self._writer is not None
 
     def start(self) -> None:
+        if self._held:
+            return
+        if self._pool is not None:
+            if not self.port:
+                raise RuntimeError("Pelco-D has no serial port")
+            self._writer = self._pool.acquire(self.port, self.baud)
+            self._held = True
+            logger.info(
+                "pelco-d open port=%s baud=%s address=%s",
+                self.port,
+                self.baud,
+                self.address,
+            )
+            return
         if self._writer is not None:
             return
         if not self.port:
@@ -137,6 +155,11 @@ class PelcoD:
         logger.info("pelco-d open port=%s baud=%s address=%s", self.port, self.baud, self.address)
 
     def close(self) -> None:
+        if self._held and self._pool is not None and self.port:
+            self._pool.release(self.port)
+            self._writer = None
+            self._held = False
+            return
         if self._serial is not None:
             self._serial.close()
             self._serial = None

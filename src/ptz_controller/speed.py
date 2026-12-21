@@ -39,16 +39,27 @@ def shape_axis(value: float, deadzone: float, expo: float) -> float:
     return math.copysign(shaped, clamped)
 
 
-def normalize_axis(value: int, minimum: int, maximum: int, invert: bool) -> float:
-    """Map an evdev absolute axis onto [-1, 1] using its reported min and max."""
+def normalize_axis(
+    value: int,
+    minimum: int,
+    maximum: int,
+    invert: bool,
+    center: int | None = None,
+) -> float:
+    """Map an evdev absolute axis onto [-1, 1].
+
+    ``center`` is the raw value that means stopped. When it is omitted, the
+    midpoint of the kernel's reported min and max is used. The half-range of
+    that reported span is still the full-scale distance.
+    """
 
     if maximum == minimum:
         return 0.0
-    midpoint = (minimum + maximum) / 2.0
     half = (maximum - minimum) / 2.0
     if half == 0.0:
         return 0.0
-    normalized = (value - midpoint) / half
+    origin = (minimum + maximum) / 2.0 if center is None else float(center)
+    normalized = (value - origin) / half
     normalized = max(-1.0, min(1.0, normalized))
     return -normalized if invert else normalized
 
@@ -79,6 +90,14 @@ class SpeedMapper:
         self._interval = 1.0 / repeat_hz
         self._moving = False
         self._last_emit: float | None = None
+
+    def configure(self, pan: AxisShape, tilt: AxisShape, zoom: AxisShape, repeat_hz: float) -> None:
+        if repeat_hz <= 0:
+            raise ValueError("repeat_hz must be positive")
+        self._pan = pan
+        self._tilt = tilt
+        self._zoom = zoom
+        self._interval = 1.0 / repeat_hz
 
     def update(self, pan: float, tilt: float, zoom: float, now: float) -> Emit | None:
         shaped_pan = shape_axis(pan, self._pan.deadzone, self._pan.expo)

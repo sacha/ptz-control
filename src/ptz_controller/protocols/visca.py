@@ -30,6 +30,7 @@ import logging
 from collections.abc import Callable
 
 from ptz_controller.protocols.base import Motion
+from ptz_controller.serial_port import SerialPool
 
 logger = logging.getLogger(__name__)
 
@@ -183,6 +184,7 @@ class ViscaSerial:
         address: int = 1,
         writer: Callable[[bytes], None] | None = None,
         *,
+        pool: SerialPool | None = None,
         port: str | None = None,
         baud: int = 9600,
         pan_speed_max: int = 0x18,
@@ -192,6 +194,8 @@ class ViscaSerial:
         self.port = port
         self.baud = baud
         self._writer = writer
+        self._pool = pool
+        self._held = False
         self._serial = None
         self._session = ViscaSession(
             address,
@@ -205,6 +209,20 @@ class ViscaSerial:
         return self._writer is not None
 
     def start(self) -> None:
+        if self._held:
+            return
+        if self._pool is not None:
+            if not self.port:
+                raise RuntimeError("VISCA serial has no port")
+            self._writer = self._pool.acquire(self.port, self.baud)
+            self._held = True
+            logger.info(
+                "visca-serial open port=%s baud=%s address=%s",
+                self.port,
+                self.baud,
+                self._session.address,
+            )
+            return
         if self._writer is not None:
             return
         if not self.port:
@@ -229,6 +247,11 @@ class ViscaSerial:
         )
 
     def close(self) -> None:
+        if self._held and self._pool is not None and self.port:
+            self._pool.release(self.port)
+            self._writer = None
+            self._held = False
+            return
         if self._serial is not None:
             self._serial.close()
             self._serial = None

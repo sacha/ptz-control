@@ -1,0 +1,68 @@
+"""Last-active station wins, per camera.
+
+An active packet (stick outside the deadzone, a held lens button, or a button
+action) takes that camera and starts a hold. While the hold lasts, centered
+packets from that same station still apply, so the stop gets through. After
+the hold, a resting stick is ignored and does not cancel whoever is moving.
+Another station's active packet preempts immediately.
+"""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass
+
+from ptz_controller.station_proto import ActionPacket, LeaseView, MotionPacket
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass
+class _Lease:
+    station: str
+    until: float
+
+
+class Arbiter:
+    def __init__(self, hold_seconds: float) -> None:
+        if hold_seconds <= 0:
+            raise ValueError("hold_seconds must be positive")
+        self.hold_seconds = hold_seconds
+        self._leases: dict[str, _Lease] = {}
+        self._seq: dict[tuple[str, str], int] = {}
+
+    def decide(self, packet: MotionPacket | ActionPacket, now: float) -> bool:
+        key = (packet.station, packet.camera)
+        last = self._seq.get(key)
+        if last is not None and not _newer(packet.seq, last):
+            return False
+        self._seq[key] = packet.seq
+        lease = self._leases.get(packet.camera)
+        if packet.active:
+            if lease is None or lease.station != packet.station:
+                logger.info("lease camera=%s station=%s", packet.camera, packet.station)
+            self._leases[packet.camera] = _Lease(packet.station, now + self.hold_seconds)
+            return True
+        if lease is not None and lease.station == packet.station and now <= lease.until:
+            return True
+        return False
+
+    def snapshot(self, now: float) -> tuple[LeaseView, ...]:
+        views: list[LeaseView] = []
+        for camera in sorted(self._leases):
+            lease = self._leases[camera]
+            remain = int(round(max(0.0, lease.until - now) * 1000))
+            if remain > 65535:
+                remain = 65535
+            views.append(LeaseView(camera, lease.station, remain))
+        return tuple(views)
+
+    def retain(self, camera_ids: set[str]) -> None:
+        self._leases = {key: value for key, value in self._leases.items() if key in camera_ids}
+        self._seq = {key: value for key, value in self._seq.items() if key[1] in camera_ids}
+
+
+def _newer(seq: int, last: int) -> bool:
+    if seq == last:
+        return False
+    return ((seq - last) & 0xFFFFFFFF) < 0x80000000
