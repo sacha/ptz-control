@@ -1,0 +1,285 @@
+"""Pelco-D frames.
+
+Byte layout and the standard command bits are from the Pelco-D Protocol Manual:
+sync 0xFF, address, command 1, command 2, pan speed, tilt speed, checksum.
+Checksum is the 8-bit sum of the five bytes after sync. Direction bits off is
+the stop; a speed of 0 with a direction bit set is slow, not stopped.
+
+Extended opcodes used here are from that manual and from Pelco D Protocol
+5.0.1 (1 April 2008):
+  0x03 set preset, 0x05 clear preset, 0x07 go to preset
+  0x07 / data 0x22 go to zero pan
+  0x25 set zoom speed (data 0..3), 0x27 set focus speed (data 0..3)
+  0x2D auto iris (data 0 = auto)
+  0x33 auto white balance (data 1 = on, data 2 = off)
+Spectra cameras open the menu by going to preset 95 (SET 95). There is no
+separate menu opcode in the standard extended set, and no one-push white
+balance trigger. Those are not sent.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Callable
+
+from ptz_controller.protocols.base import Motion
+from ptz_controller.serial_port import SerialPool
+
+logger = logging.getLogger(__name__)
+
+SYNC = 0xFF
+
+# Command 1
+FOCUS_NEAR = 0x01
+IRIS_OPEN = 0x02
+IRIS_CLOSE = 0x04
+
+# Command 2. Bit 0 is always 0.
+PAN_RIGHT = 0x02
+PAN_LEFT = 0x04
+TILT_UP = 0x08
+TILT_DOWN = 0x10
+ZOOM_TELE = 0x20
+ZOOM_WIDE = 0x40
+FOCUS_FAR = 0x80
+
+SET_PRESET = 0x03
+CLEAR_PRESET = 0x05
+GO_TO_PRESET = 0x07
+GO_TO_ZERO_PAN = 0x22
+SET_ZOOM_SPEED = 0x25
+SET_FOCUS_SPEED = 0x27
+AUTO_IRIS = 0x2D
+AUTO_WHITE_BALANCE = 0x33
+MENU_PRESET = 95
+
+
+def checksum(address: int, cmd1: int, cmd2: int, data1: int, data2: int) -> int:
+    return (address + cmd1 + cmd2 + data1 + data2) & 0xFF
+
+
+def build_frame(address: int, cmd1: int, cmd2: int, data1: int, data2: int) -> bytes:
+    if not 0 <= address <= 255:
+        raise ValueError(f"Pelco-D address out of range: {address}")
+    payload = bytes((address & 0xFF, cmd1 & 0xFF, cmd2 & 0xFF, data1 & 0xFF, data2 & 0xFF))
+    return bytes((SYNC,)) + payload + bytes((sum(payload) & 0xFF,))
+
+
+def _speed(value: float, maximum: int) -> tuple[int, int]:
+    """Return (direction, speed). direction is -1, 0, or +1."""
+
+    if value == 0.0 or maximum < 0:
+        return 0, 0
+    speed = int(round(min(1.0, abs(value)) * maximum))
+    speed = max(0, min(maximum, speed))
+    return (1 if value > 0 else -1), speed
+
+
+class PelcoD:
+    name = "pelco-d"
+
+    def __init__(
+        self,
+        address: int,
+        writer: Callable[[bytes], None] | None = None,
+        *,
+        pool: SerialPool | None = None,
+        port: str | None = None,
+        baud: int = 2400,
+        pan_speed_max: int = 0x3F,
+        tilt_speed_max: int = 0x3F,
+        zoom_speed_max: int = 3,
+        focus_speed: int = 2,
+    ) -> None:
+        if not 1 <= address <= 255:
+            raise ValueError("Pelco-D address must be 1..255")
+        if not 1 <= pan_speed_max <= 0x40:
+            raise ValueError("Pelco-D pan speed max must be 1..64 (0x40 turbo)")
+        if not 1 <= tilt_speed_max <= 0x3F:
+            raise ValueError("Pelco-D tilt speed max must be 1..63")
+        if not 0 <= zoom_speed_max <= 3:
+            raise ValueError("Pelco-D zoom speed max must be 0..3")
+        if not 0 <= focus_speed <= 3:
+            raise ValueError("Pelco-D focus speed must be 0..3")
+        self.address = address
+        self.port = port
+        self.baud = baud
+        self.pan_speed_max = pan_speed_max
+        self.tilt_speed_max = tilt_speed_max
+        self.zoom_speed_max = zoom_speed_max
+        self.focus_speed = focus_speed
+        self._writer = writer
+        self._pool = pool
+        self._held = False
+        self._serial = None
+        self._active = False
+        self._zoom_speed: int | None = None
+        self._focus_down = False
+        self._warned: set[str] = set()
+
+    @property
+    def ready(self) -> bool:
+        return self._writer is not None
+
+    def start(self) -> None:
+        if self._held:
+            return
+        if self._pool is not None:
+            if not self.port:
+                raise RuntimeError("Pelco-D has no serial port")
+            self._writer = self._pool.acquire(self.port, self.baud)
+            self._held = True
+            logger.info(
+                "pelco-d open port=%s baud=%s address=%s",
+                self.port,
+                self.baud,
+                self.address,
+            )
+            return
+        if self._writer is not None:
+            return
+        if not self.port:
+            raise RuntimeError("Pelco-D has no serial port")
+        import serial
+
+        self._serial = serial.Serial(
+            self.port,
+            self.baud,
+            bytesize=serial.EIGHTBITS,
+            parity=serial.PARITY_NONE,
+            stopbits=serial.STOPBITS_ONE,
+            timeout=0,
+            exclusive=True,
+        )
+        self._writer = self._write_serial
+        logger.info("pelco-d open port=%s baud=%s address=%s", self.port, self.baud, self.address)
+
+    def close(self) -> None:
+        if self._held and self._pool is not None and self.port:
+            self._pool.release(self.port)
+            self._writer = None
+            self._held = False
+            return
+        if self._serial is not None:
+            self._serial.close()
+            self._serial = None
+
+    def _write_serial(self, frame: bytes) -> None:
+        assert self._serial is not None
+        self._serial.write(frame)
+        self._serial.flush()
+
+    def _emit(self, frame: bytes) -> None:
+        if self._writer is None:
+            raise RuntimeError("Pelco-D output is not started")
+        logger.debug("pelco-d %s", frame.hex())
+        self._writer(frame)
+
+    def _unsupported(self, feature: str) -> None:
+        if feature not in self._warned:
+            self._warned.add(feature)
+            logger.warning("pelco-d has no standard command for %s; not sent", feature)
+
+    def frames_for(self, motion: Motion, *, stop_axes: bool = False) -> list[bytes]:
+        pan_dir, pan_speed = _speed(motion.pan, self.pan_speed_max)
+        tilt_dir, tilt_speed = _speed(motion.tilt, self.tilt_speed_max)
+        zoom_dir, zoom_speed = _speed(motion.zoom, self.zoom_speed_max)
+
+        cmd1 = 0
+        cmd2 = 0
+        if motion.iris > 0:
+            cmd1 |= IRIS_OPEN
+        elif motion.iris < 0:
+            cmd1 |= IRIS_CLOSE
+        if motion.focus < 0:
+            cmd1 |= FOCUS_NEAR
+        elif motion.focus > 0:
+            cmd2 |= FOCUS_FAR
+        if pan_dir > 0:
+            cmd2 |= PAN_RIGHT
+        elif pan_dir < 0:
+            cmd2 |= PAN_LEFT
+        if tilt_dir > 0:
+            cmd2 |= TILT_UP
+        elif tilt_dir < 0:
+            cmd2 |= TILT_DOWN
+        if zoom_dir > 0:
+            cmd2 |= ZOOM_TELE
+        elif zoom_dir < 0:
+            cmd2 |= ZOOM_WIDE
+
+        active = cmd1 != 0 or cmd2 != 0
+        frames: list[bytes] = []
+        if zoom_dir and zoom_speed != self._zoom_speed:
+            frames.append(build_frame(self.address, 0x00, SET_ZOOM_SPEED, 0x00, zoom_speed))
+            self._zoom_speed = zoom_speed
+        if motion.focus and not self._focus_down:
+            frames.append(build_frame(self.address, 0x00, SET_FOCUS_SPEED, 0x00, self.focus_speed))
+            self._focus_down = True
+        if not motion.focus:
+            self._focus_down = False
+        if not zoom_dir:
+            self._zoom_speed = None
+
+        if active:
+            frames.append(
+                build_frame(
+                    self.address,
+                    cmd1,
+                    cmd2,
+                    pan_speed if pan_dir else 0,
+                    tilt_speed if tilt_dir else 0,
+                )
+            )
+            self._active = True
+        elif self._active or stop_axes:
+            frames.append(build_frame(self.address, 0x00, 0x00, 0x00, 0x00))
+            self._active = False
+        return frames
+
+    def apply(self, motion: Motion, *, stop_axes: bool = False) -> None:
+        for frame in self.frames_for(motion, stop_axes=stop_axes):
+            self._emit(frame)
+
+    def _extended(self, cmd2: int, data2: int, data1: int = 0) -> None:
+        self._emit(build_frame(self.address, 0x00, cmd2, data1, data2))
+
+    def _preset(self, opcode: int, preset: int) -> None:
+        if not 1 <= preset <= 255:
+            raise ValueError(f"Pelco-D preset must be 1..255, got {preset}")
+        self._extended(opcode, preset)
+
+    def preset_store(self, preset: int) -> None:
+        self._preset(SET_PRESET, preset)
+
+    def preset_recall(self, preset: int) -> None:
+        self._preset(GO_TO_PRESET, preset)
+
+    def preset_clear(self, preset: int) -> None:
+        self._preset(CLEAR_PRESET, preset)
+
+    def white_balance_auto(self) -> None:
+        self._extended(AUTO_WHITE_BALANCE, 0x01)
+
+    def white_balance_one_push(self) -> None:
+        self._unsupported("white balance one-push")
+
+    def focus_auto(self) -> None:
+        self._unsupported("focus auto")
+
+    def focus_manual(self) -> None:
+        self._unsupported("focus manual")
+
+    def focus_one_push(self) -> None:
+        self._unsupported("focus one-push")
+
+    def iris_auto(self) -> None:
+        self._extended(AUTO_IRIS, 0x00)
+
+    def menu(self, on: bool | None) -> None:
+        # SET 95 is how Spectra opens its menu. on/off is not a separate opcode.
+        logger.debug("pelco-d menu via preset %s requested_on=%s", MENU_PRESET, on)
+        self.preset_recall(MENU_PRESET)
+
+    def home(self) -> None:
+        self._extended(GO_TO_PRESET, GO_TO_ZERO_PAN)

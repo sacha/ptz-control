@@ -1,0 +1,22 @@
+[Unit]
+Description=PTZ joystick controller
+After=local-fs.target ptz-firstboot.service
+Wants=ptz-firstboot.service
+
+[Service]
+Type=simple
+User=ptz
+Group=ptz
+SupplementaryGroups=dialout input
+ExecStart=/opt/ptz-controller/bin/ptz-controller --config /etc/ptz-controller/config.yaml
+Restart=on-failure
+RestartSec=2
+Environment=PYTHONUNBUFFERED=1
+NoNewPrivileges=yes
+ProtectHome=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=/etc/ptz-controller
+
+[Install]
+WantedBy=multi-user.target

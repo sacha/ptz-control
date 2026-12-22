@@ -1,0 +1,698 @@
+"""Load and check /etc/ptz-controller/config.yaml."""
+
+from __future__ import annotations
+
+import os
+import re
+from dataclasses import dataclass
+from pathlib import Path
+
+import yaml
+
+from ptz_controller.actions import DISCRETE_PTZ, LENS_DIRECTION, ButtonBinding
+from ptz_controller.companion import ENDPOINTS, CompanionAction, CompanionConnection
+
+EDGES = {"press", "down", "up", "hold"}
+
+
+class ConfigError(Exception):
+    pass
+
+
+@dataclass(frozen=True)
+class AxisConfig:
+    code: int | None
+    invert: bool
+    deadzone: float
+    expo: float
+    center: int | None = None
+
+
+@dataclass(frozen=True)
+class JoystickConfig:
+    name_contains: str
+    path: str | None
+    repeat_hz: float
+    pan: AxisConfig
+    tilt: AxisConfig
+    zoom: AxisConfig
+
+
+@dataclass(frozen=True)
+class CameraConfig:
+    id: str
+    protocol: str
+    address: int
+    host: str
+    serial_port: str
+    baud: int
+    ip_port: int
+    pan_speed_max: int
+    tilt_speed_max: int
+    zoom_speed_max: int
+    focus_speed: int
+
+
+@dataclass(frozen=True)
+class StationConfig:
+    id: str
+    serial_owner: str
+    serial_host: str
+    serial_port: int
+    listen_host: str
+    hold_seconds: float
+
+
+@dataclass(frozen=True)
+class WebConfig:
+    enabled: bool
+    host: str
+    port: int
+
+
+@dataclass(frozen=True)
+class CompanionConfig:
+    timeout_seconds: float
+    connections: dict[str, CompanionConnection]
+    actions: dict[str, CompanionAction]
+
+
+@dataclass(frozen=True)
+class AppConfig:
+    joystick: JoystickConfig
+    cameras: tuple[CameraConfig, ...]
+    default_camera: str | None
+    station: StationConfig | None
+    web: WebConfig
+    companion: CompanionConfig
+    buttons: list[ButtonBinding]
+
+
+def owns_serial(config: AppConfig) -> bool:
+    """True when this Pi opens the USB RS-485 adapter and drives every camera."""
+
+    if config.station is None:
+        return True
+    return config.station.id == config.station.serial_owner
+
+
+def load_config(path: str | Path) -> AppConfig:
+    source = Path(path)
+    try:
+        text = source.read_text(encoding="utf-8")
+    except FileNotFoundError as exc:
+        raise ConfigError(f"config not found: {source}") from exc
+    return loads_config(text)
+
+
+def loads_config(text: str) -> AppConfig:
+    try:
+        raw = yaml.safe_load(text)
+    except yaml.YAMLError as exc:
+        raise ConfigError(f"config is not valid YAML: {exc}") from exc
+    if not isinstance(raw, dict):
+        raise ConfigError("config must be a YAML mapping")
+    _reject_unknown(
+        raw,
+        {"joystick", "cameras", "default_camera", "station", "web", "companion", "buttons"},
+        "config",
+    )
+    if "joystick" not in raw:
+        raise ConfigError("config.joystick is required")
+    cameras = _cameras(raw.get("cameras") or [])
+    ids = {camera.id for camera in cameras}
+    default = raw.get("default_camera")
+    if default is not None:
+        default = _str(default, "default_camera")
+        if default not in ids:
+            raise ConfigError(f"default_camera {default!r} is not in cameras")
+    companion = _companion(raw.get("companion") or {})
+    return AppConfig(
+        joystick=_joystick(raw["joystick"]),
+        cameras=tuple(cameras),
+        default_camera=default,
+        station=_station(raw.get("station")),
+        web=_web(raw.get("web")),
+        companion=companion,
+        buttons=_buttons(raw.get("buttons") or [], companion, ids),
+    )
+
+
+def save_config_text(path: str | Path, text: str) -> AppConfig:
+    config = loads_config(text)
+    target = Path(path)
+    payload = text if text.endswith("\n") else text + "\n"
+    temporary = target.with_name(target.name + ".tmp")
+    temporary.write_text(payload, encoding="utf-8")
+    os.replace(temporary, target)
+    return config
+
+
+def _joystick(raw: object) -> JoystickConfig:
+    data = _mapping(raw, "joystick")
+    _reject_unknown(data, {"name_contains", "path", "repeat_hz", "pan", "tilt", "zoom"}, "joystick")
+    repeat = data.get("repeat_hz", 10)
+    if isinstance(repeat, bool) or not isinstance(repeat, (int, float)) or repeat <= 0:
+        raise ConfigError("joystick.repeat_hz must be a positive number")
+    return JoystickConfig(
+        name_contains=str(data.get("name_contains") or ""),
+        path=_optional_str(data.get("path"), "joystick.path"),
+        repeat_hz=float(repeat),
+        pan=_axis(data.get("pan"), "joystick.pan"),
+        tilt=_axis(data.get("tilt"), "joystick.tilt"),
+        zoom=_axis(data.get("zoom"), "joystick.zoom"),
+    )
+
+
+def _axis(raw: object, where: str) -> AxisConfig:
+    data = _mapping(raw, where)
+    _reject_unknown(data, {"code", "invert", "deadzone", "expo", "center"}, where)
+    deadzone = data.get("deadzone", 0.08)
+    expo = data.get("expo", 0.3)
+    if isinstance(deadzone, bool) or not isinstance(deadzone, (int, float)):
+        raise ConfigError(f"{where}.deadzone must be a number")
+    if isinstance(expo, bool) or not isinstance(expo, (int, float)):
+        raise ConfigError(f"{where}.expo must be a number")
+    if not 0.0 <= float(deadzone) < 1.0:
+        raise ConfigError(f"{where}.deadzone must be in [0, 1)")
+    if not 0.0 <= float(expo) <= 1.0:
+        raise ConfigError(f"{where}.expo must be in [0, 1]")
+    invert = data.get("invert", False)
+    if not isinstance(invert, bool):
+        raise ConfigError(f"{where}.invert must be true or false")
+    center = data.get("center")
+    if center is not None:
+        center = _int(center, f"{where}.center")
+    return AxisConfig(
+        code=_code(data.get("code"), where),
+        invert=invert,
+        deadzone=float(deadzone),
+        expo=float(expo),
+        center=center,
+    )
+
+
+def _cameras(raw: object) -> list[CameraConfig]:
+    if not isinstance(raw, list):
+        raise ConfigError("cameras must be a list")
+    cameras: list[CameraConfig] = []
+    seen_ids: set[str] = set()
+    serial: dict[str, tuple[str, int]] = {}
+    serial_address: set[tuple[str, str, int]] = set()
+    ip_targets: set[tuple[str, int]] = set()
+    for index, item in enumerate(raw):
+        camera = _camera(index, item)
+        if camera.id in seen_ids:
+            raise ConfigError(f"cameras[{index}] reuses id {camera.id!r}")
+        seen_ids.add(camera.id)
+        if camera.protocol in {"pelco_serial", "visca_serial"}:
+            previous = serial.get(camera.serial_port)
+            if previous is not None:
+                other_protocol, other_baud = previous
+                if other_protocol != camera.protocol:
+                    raise ConfigError(
+                        f"cameras[{index}] {camera.protocol} and {other_protocol} both use "
+                        f"{camera.serial_port}; one protocol per serial port"
+                    )
+                if other_baud != camera.baud:
+                    raise ConfigError(
+                        f"cameras[{index}] baud {camera.baud} does not match "
+                        f"{camera.serial_port} already set to {other_baud}"
+                    )
+            else:
+                serial[camera.serial_port] = (camera.protocol, camera.baud)
+            key = (camera.protocol, camera.serial_port, camera.address)
+            if key in serial_address:
+                raise ConfigError(
+                    f"cameras[{index}] duplicates {camera.protocol} address "
+                    f"{camera.address} on {camera.serial_port}"
+                )
+            serial_address.add(key)
+        else:
+            target = (camera.host, camera.ip_port)
+            if target in ip_targets:
+                raise ConfigError(
+                    f"cameras[{index}] duplicates VISCA-IP {camera.host}:{camera.ip_port}"
+                )
+            ip_targets.add(target)
+        cameras.append(camera)
+    return cameras
+
+
+def _camera(index: int, raw: object) -> CameraConfig:
+    where = f"cameras[{index}]"
+    data = _mapping(raw, where)
+    protocol = _str(data.get("protocol"), f"{where}.protocol")
+    if protocol not in {"pelco_serial", "visca_serial", "visca_ip"}:
+        raise ConfigError(f"{where}.protocol must be pelco_serial, visca_serial, or visca_ip")
+    camera_id = _station_name(data.get("id"), f"{where}.id")
+    if protocol == "pelco_serial":
+        allowed = {
+            "id",
+            "protocol",
+            "address",
+            "port",
+            "baud",
+            "pan_speed_max",
+            "tilt_speed_max",
+            "zoom_speed_max",
+            "focus_speed",
+        }
+        _reject_unknown(data, allowed, where)
+        return CameraConfig(
+            id=camera_id,
+            protocol=protocol,
+            address=_int(data.get("address", 1), f"{where}.address", minimum=1, maximum=255),
+            host="",
+            serial_port=_str(data.get("port", "/dev/ttyUSB0"), f"{where}.port"),
+            baud=_int(data.get("baud", 2400), f"{where}.baud", minimum=1),
+            ip_port=0,
+            pan_speed_max=_int(
+                data.get("pan_speed_max", 63), f"{where}.pan_speed_max", minimum=1, maximum=64
+            ),
+            tilt_speed_max=_int(
+                data.get("tilt_speed_max", 63), f"{where}.tilt_speed_max", minimum=1, maximum=63
+            ),
+            zoom_speed_max=_int(
+                data.get("zoom_speed_max", 3), f"{where}.zoom_speed_max", minimum=0, maximum=3
+            ),
+            focus_speed=_int(
+                data.get("focus_speed", 2), f"{where}.focus_speed", minimum=0, maximum=3
+            ),
+        )
+    if protocol == "visca_serial":
+        allowed = {
+            "id",
+            "protocol",
+            "address",
+            "port",
+            "baud",
+            "pan_speed_max",
+            "tilt_speed_max",
+            "zoom_speed_max",
+        }
+        _reject_unknown(data, allowed, where)
+        return CameraConfig(
+            id=camera_id,
+            protocol=protocol,
+            address=_int(data.get("address", 1), f"{where}.address", minimum=1, maximum=7),
+            host="",
+            serial_port=_str(data.get("port", "/dev/ttyUSB0"), f"{where}.port"),
+            baud=_int(data.get("baud", 9600), f"{where}.baud", minimum=1),
+            ip_port=0,
+            pan_speed_max=_int(
+                data.get("pan_speed_max", 24), f"{where}.pan_speed_max", minimum=1, maximum=127
+            ),
+            tilt_speed_max=_int(
+                data.get("tilt_speed_max", 20), f"{where}.tilt_speed_max", minimum=1, maximum=127
+            ),
+            zoom_speed_max=_int(
+                data.get("zoom_speed_max", 7), f"{where}.zoom_speed_max", minimum=0, maximum=7
+            ),
+            focus_speed=0,
+        )
+    allowed = {
+        "id",
+        "protocol",
+        "host",
+        "port",
+        "pan_speed_max",
+        "tilt_speed_max",
+        "zoom_speed_max",
+    }
+    _reject_unknown(data, allowed, where)
+    return CameraConfig(
+        id=camera_id,
+        protocol=protocol,
+        address=1,
+        host=_str(data.get("host"), f"{where}.host"),
+        serial_port="",
+        baud=0,
+        ip_port=_int(data.get("port", 52381), f"{where}.port", minimum=1, maximum=65535),
+        pan_speed_max=_int(
+            data.get("pan_speed_max", 24), f"{where}.pan_speed_max", minimum=1, maximum=127
+        ),
+        tilt_speed_max=_int(
+            data.get("tilt_speed_max", 20), f"{where}.tilt_speed_max", minimum=1, maximum=127
+        ),
+        zoom_speed_max=_int(
+            data.get("zoom_speed_max", 7), f"{where}.zoom_speed_max", minimum=0, maximum=7
+        ),
+        focus_speed=0,
+    )
+
+
+def _station(raw: object) -> StationConfig | None:
+    if raw is None:
+        return None
+    data = _mapping(raw, "station")
+    _reject_unknown(
+        data,
+        {"id", "serial_owner", "serial_host", "serial_port", "listen_host", "hold_seconds"},
+        "station",
+    )
+    hold = data.get("hold_seconds", 0.4)
+    hold_ok = not isinstance(hold, bool) and isinstance(hold, (int, float))
+    if not hold_ok or not 0.05 <= float(hold) <= 30:
+        raise ConfigError("station.hold_seconds must be a number from 0.05 to 30")
+    return StationConfig(
+        id=_station_name(data.get("id"), "station.id"),
+        serial_owner=_station_name(data.get("serial_owner"), "station.serial_owner"),
+        serial_host=_str(data.get("serial_host"), "station.serial_host"),
+        serial_port=_int(
+            data.get("serial_port", 47000), "station.serial_port", minimum=1, maximum=65535
+        ),
+        listen_host=_str(data.get("listen_host", "0.0.0.0"), "station.listen_host"),
+        hold_seconds=float(hold),
+    )
+
+
+def _web(raw: object) -> WebConfig:
+    if raw is None:
+        raw = {}
+    data = _mapping(raw, "web")
+    _reject_unknown(data, {"enabled", "host", "port"}, "web")
+    return WebConfig(
+        enabled=_bool(data.get("enabled", True), "web.enabled"),
+        host=_str(data.get("host", "0.0.0.0"), "web.host"),
+        port=_int(data.get("port", 8080), "web.port", minimum=1, maximum=65535),
+    )
+
+
+def _companion(raw: object) -> CompanionConfig:
+    data = _mapping(raw, "companion")
+    _reject_unknown(data, {"timeout_seconds", "connections", "actions"}, "companion")
+    timeout = data.get("timeout_seconds", 2)
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout <= 0:
+        raise ConfigError("companion.timeout_seconds must be a positive number")
+    connections_raw = data.get("connections") or {}
+    actions_raw = data.get("actions") or {}
+    if not isinstance(connections_raw, dict) or not isinstance(actions_raw, dict):
+        raise ConfigError("companion.connections and companion.actions must be mappings")
+    connections = {name: _connection(name, value) for name, value in connections_raw.items()}
+    actions = {name: _action(name, value, connections) for name, value in actions_raw.items()}
+    return CompanionConfig(timeout_seconds=float(timeout), connections=connections, actions=actions)
+
+
+def _connection(name: str, raw: object) -> CompanionConnection:
+    where = f"companion.connections.{name}"
+    data = _mapping(raw, where)
+    _reject_unknown(data, {"host", "port", "scheme", "authorization"}, where)
+    scheme = str(data.get("scheme", "http"))
+    if scheme not in {"http", "https"}:
+        raise ConfigError(f"{where}.scheme must be http or https")
+    return CompanionConnection(
+        host=_str(data.get("host"), f"{where}.host"),
+        port=_int(data.get("port", 8000), f"{where}.port", minimum=1, maximum=65535),
+        scheme=scheme,
+        authorization=_optional_str(data.get("authorization"), f"{where}.authorization"),
+    )
+
+
+def _action(name: str, raw: object, connections: dict[str, CompanionConnection]) -> CompanionAction:
+    where = f"companion.actions.{name}"
+    data = _mapping(raw, where)
+    _reject_unknown(data, {"connection", "page", "row", "column", "endpoint"}, where)
+    connection = _str(data.get("connection"), f"{where}.connection")
+    if connection not in connections:
+        raise ConfigError(f"{where} references unknown connection {connection!r}")
+    endpoint = str(data.get("endpoint", "press"))
+    if endpoint not in ENDPOINTS:
+        raise ConfigError(f"{where}.endpoint must be one of {', '.join(ENDPOINTS)}")
+    return CompanionAction(
+        connection=connection,
+        page=_int(data.get("page"), f"{where}.page", minimum=1),
+        row=_int(data.get("row"), f"{where}.row", minimum=0),
+        column=_int(data.get("column"), f"{where}.column", minimum=0),
+        endpoint=endpoint,
+    )
+
+
+def _buttons(
+    raw: object, companion: CompanionConfig, camera_ids: set[str]
+) -> list[ButtonBinding]:
+    if not isinstance(raw, list):
+        raise ConfigError("buttons must be a list")
+    bindings: list[ButtonBinding] = []
+    seen: dict[int, str] = {}
+    for index, item in enumerate(raw):
+        binding = _button(index, item, companion, camera_ids)
+        if binding.code is not None:
+            other = seen.get(binding.code)
+            if other is not None:
+                raise ConfigError(
+                    f"buttons[{index}] reuses evdev code {binding.code} already used by {other}"
+                )
+            seen[binding.code] = binding.name
+        bindings.append(binding)
+    return bindings
+
+
+def _button(
+    index: int, raw: object, companion: CompanionConfig, camera_ids: set[str]
+) -> ButtonBinding:
+    where = f"buttons[{index}]"
+    data = _mapping(raw, where)
+    _reject_unknown(data, {"name", "code", "edge", "action", "preset", "pulse_ms", "camera"}, where)
+    name = _str(data.get("name"), f"{where}.name")
+    edge = _str(data.get("edge"), f"{where}.edge")
+    if edge not in EDGES:
+        raise ConfigError(f"{where}.edge must be one of {', '.join(sorted(EDGES))}")
+    action = _str(data.get("action"), f"{where}.action")
+    if action.count(":") != 1:
+        raise ConfigError(f"{where}.action must look like companion:<id> or ptz:<name>")
+    kind, target = action.split(":", 1)
+    preset = data.get("preset")
+    pulse = data.get("pulse_ms")
+    if preset is not None:
+        preset = _int(preset, f"{where}.preset", minimum=0, maximum=255)
+    if pulse is not None:
+        pulse = _int(pulse, f"{where}.pulse_ms", minimum=1, maximum=5000)
+    camera = data.get("camera")
+    if camera is not None:
+        camera = _str(camera, f"{where}.camera")
+    if kind == "companion":
+        if target not in companion.actions:
+            raise ConfigError(f"{where} references unknown companion action {target!r}")
+        if preset is not None or pulse is not None or camera is not None:
+            raise ConfigError(
+                f"{where} companion binding does not take preset, pulse_ms, or camera"
+            )
+    elif kind == "ptz":
+        _check_ptz_binding(where, target, edge, preset, pulse, camera, camera_ids)
+    else:
+        raise ConfigError(f"{where}.action kind must be companion or ptz")
+    return ButtonBinding(
+        name=name,
+        code=_code(data.get("code"), where),
+        edge=edge,
+        action=action,
+        preset=preset,
+        pulse_ms=pulse,
+        camera=camera,
+    )
+
+
+def _check_ptz_binding(
+    where: str,
+    target: str,
+    edge: str,
+    preset: int | None,
+    pulse: int | None,
+    camera: str | None,
+    camera_ids: set[str],
+) -> None:
+    if target == "select_camera":
+        if edge == "hold":
+            raise ConfigError(f"{where} select_camera is a one-shot; use edge press, down, or up")
+        if preset is not None or pulse is not None:
+            raise ConfigError(f"{where} select_camera does not take preset or pulse_ms")
+        if camera is None:
+            raise ConfigError(f"{where} select_camera requires camera")
+        if camera not in camera_ids:
+            raise ConfigError(f"{where} select_camera references unknown camera {camera!r}")
+        return
+    if camera is not None:
+        raise ConfigError(f"{where} does not take camera")
+    if target in LENS_DIRECTION:
+        if preset is not None:
+            raise ConfigError(f"{where} does not take preset")
+        held = edge == "hold"
+        pulsed = edge == "press" and pulse is not None
+        if not held and not pulsed:
+            raise ConfigError(
+                f"{where} {target} needs edge: hold, or edge: press with pulse_ms, "
+                "so the axis is stopped again"
+            )
+        if edge == "hold" and pulse is not None:
+            raise ConfigError(f"{where} hold bindings must not set pulse_ms")
+        return
+    if target not in DISCRETE_PTZ:
+        known = ", ".join(sorted(set(LENS_DIRECTION) | DISCRETE_PTZ | {"select_camera"}))
+        raise ConfigError(f"{where} unknown ptz action {target!r}; known: {known}")
+    if edge == "hold":
+        raise ConfigError(f"{where} {target} is a one-shot; use edge press, down, or up")
+    if pulse is not None:
+        raise ConfigError(f"{where} {target} does not take pulse_ms")
+    needs_preset = target in {"preset_store", "preset_recall", "preset_clear"}
+    if needs_preset and preset is None:
+        raise ConfigError(f"{where} {target} requires preset")
+    if not needs_preset and preset is not None:
+        raise ConfigError(f"{where} {target} does not take preset")
+
+
+def _code(value: object, where: str) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        raise ConfigError(f"{where}.code must be an integer, an evdev name, or null")
+    if isinstance(value, int):
+        if value < 0:
+            raise ConfigError(f"{where}.code must be >= 0")
+        return value
+    if isinstance(value, str):
+        return _evdev_name(value, where)
+    raise ConfigError(f"{where}.code must be an integer, an evdev name, or null")
+
+
+def _evdev_name(name: str, where: str) -> int:
+    try:
+        import evdev.ecodes as ecodes
+    except ImportError as exc:
+        raise ConfigError(f"{where}.code name {name!r} needs the evdev package") from exc
+    if not hasattr(ecodes, name):
+        raise ConfigError(f"{where}.code unknown evdev name {name!r}")
+    value = getattr(ecodes, name)
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ConfigError(f"{where}.code {name!r} is not a single evdev code")
+    return value
+
+
+def _mapping(value: object, where: str) -> dict:
+    if not isinstance(value, dict):
+        raise ConfigError(f"{where} must be a mapping")
+    return value
+
+
+def _reject_unknown(data: dict, allowed: set[str], where: str) -> None:
+    extra = sorted(set(data) - allowed)
+    if extra:
+        raise ConfigError(f"{where} has unknown keys: {', '.join(extra)}")
+
+
+def _bool(value: object, where: str) -> bool:
+    if not isinstance(value, bool):
+        raise ConfigError(f"{where} must be true or false")
+    return value
+
+
+def _str(value: object, where: str) -> str:
+    if not isinstance(value, str) or not value:
+        raise ConfigError(f"{where} must be a non-empty string")
+    return value
+
+
+def _optional_str(value: object, where: str) -> str | None:
+    if value is None:
+        return None
+    return _str(value, where)
+
+
+def _int(
+    value: object,
+    where: str,
+    *,
+    minimum: int | None = None,
+    maximum: int | None = None,
+) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ConfigError(f"{where} must be an integer")
+    if minimum is not None and value < minimum:
+        raise ConfigError(f"{where} must be >= {minimum}")
+    if maximum is not None and value > maximum:
+        raise ConfigError(f"{where} must be <= {maximum}")
+    return value
+
+
+_STATION_NAME = re.compile(r"^[A-Za-z0-9_.-]{1,32}$")
+
+
+def _station_name(value: object, where: str) -> str:
+    text = _str(value, where)
+    if _STATION_NAME.fullmatch(text) is None:
+        raise ConfigError(f"{where} must be 1..32 letters, digits, dot, underscore, or hyphen")
+    return text
+
+
+def update_axis_center(text: str, axis: str, center: int) -> str:
+    """Set joystick.<axis>.center without rewriting the rest of the file."""
+
+    if axis not in {"pan", "tilt", "zoom"}:
+        raise ConfigError(f"unknown axis {axis}")
+    if isinstance(center, bool) or not isinstance(center, int):
+        raise ConfigError("center must be an integer")
+    lines = text.splitlines(keepends=True)
+    stack: list[tuple[int, str]] = []
+    axis_header: tuple[int, int] | None = None
+    center_index: int | None = None
+    for index, line in enumerate(lines):
+        parsed = _yaml_key(line)
+        if parsed is None:
+            continue
+        indent, key, inline = parsed
+        while stack and indent <= stack[-1][0]:
+            stack.pop()
+        parents = [name for _, name in stack]
+        if parents == ["joystick"] and key == axis:
+            if inline:
+                raise ConfigError(f"joystick.{axis} must be a block so center can be set")
+            axis_header = (index, indent)
+        elif parents == ["joystick", axis] and key == "center":
+            center_index = index
+        stack.append((indent, key))
+    if axis_header is None:
+        raise ConfigError(f"joystick.{axis} is not in the config")
+    if center_index is not None:
+        ending = _line_ending(lines[center_index])
+        indent = len(lines[center_index]) - len(lines[center_index].lstrip(" "))
+        lines[center_index] = f"{' ' * indent}center: {center}{ending}"
+        return "".join(lines)
+    header_index, header_indent = axis_header
+    child_indent = header_indent + 2
+    for line in lines[header_index + 1 :]:
+        parsed = _yaml_key(line)
+        if parsed is None:
+            continue
+        indent, _key, _inline = parsed
+        if indent <= header_indent:
+            break
+        child_indent = indent
+        break
+    ending = _line_ending(lines[header_index]) or "\n"
+    lines.insert(header_index + 1, f"{' ' * child_indent}center: {center}{ending}")
+    return "".join(lines)
+
+
+def _yaml_key(line: str) -> tuple[int, str, bool] | None:
+    code = line.split("#", 1)[0]
+    if "\t" in code:
+        raise ConfigError("config must be indented with spaces")
+    if not code.strip():
+        return None
+    indent = len(code) - len(code.lstrip(" "))
+    body = code.strip()
+    if ":" not in body:
+        return None
+    key, value = body.split(":", 1)
+    key = key.strip()
+    if not key:
+        return None
+    return indent, key, "{" in value
+
+
+def _line_ending(line: str) -> str:
+    if line.endswith("\r\n"):
+        return "\r\n"
+    if line.endswith("\n"):
+        return "\n"
+    return ""
