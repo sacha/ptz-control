@@ -30,6 +30,9 @@ adduser ptz input
 install -d -o root -g ptz -m 0770 /etc/ptz-controller
 install -o root -g ptz -m 0660 /tmp/ptz-src/config/config.example.yaml /etc/ptz-controller/config.yaml
 install -m 0755 /tmp/ptz-src/image/ptz-install-boot-config /usr/local/sbin/ptz-install-boot-config
+install -m 0755 /tmp/ptz-src/image/ptz-update /usr/local/sbin/ptz-update
+install -d -m 0755 /usr/local/lib/ptz-controller
+install -m 0755 /tmp/ptz-src/image/ptz-update /usr/local/lib/ptz-controller/ptz-update
 install -m 0644 /tmp/ptz-src/image/ptz-controller.service /etc/systemd/system/ptz-controller.service
 install -m 0644 /tmp/ptz-src/image/ptz-firstboot.service /etc/systemd/system/ptz-firstboot.service
 mkdir -p /etc/systemd/system/multi-user.target.wants

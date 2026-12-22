@@ -1,17 +1,20 @@
 name: Image
 
-# Flashable image only. Pull requests run CI (lint and unit tests) and do not build an image.
+# Flashable image and application archive. Pull requests run CI (lint and unit
+# tests) and do not build either artifact.
 on:
   workflow_dispatch:
   push:
     tags:
       - "v*"
+  release:
+    types: [published]
 
 permissions:
   contents: write
 
 concurrency:
-  group: image-${{ github.ref }}
+  group: image-${{ github.event.release.tag_name || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -30,6 +33,25 @@ jobs:
         run: ruff check src tests
       - name: Unit tests
         run: pytest
+
+  archive:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build application archive
+        env:
+          VERSION: ${{ github.event.release.tag_name || (github.ref_type == 'tag' && github.ref_name) || '' }}
+        run: bash image/build-archive.sh
+      - name: Upload archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: ptz-controller-app
+          path: |
+            dist/ptz-controller-app-*.tar.gz
+            dist/ptz-controller-app-*.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 14
 
   image:
     needs: test
@@ -53,16 +75,32 @@ jobs:
           if-no-files-found: error
           retention-days: 14
           compression-level: 0
-      - name: Attach image to the tag release
-        if: startsWith(github.ref, 'refs/tags/')
+
+  publish:
+    if: github.event_name == 'release' || startsWith(github.ref, 'refs/tags/')
+    needs: [archive, image]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download image
+        uses: actions/download-artifact@v4
+        with:
+          name: ptz-controller-raspios-trixie-arm64-lite
+          path: dist
+      - name: Download application archive
+        uses: actions/download-artifact@v4
+        with:
+          name: ptz-controller-app
+          path: dist
+      - name: Attach image and archive to the release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          tag="${GITHUB_REF_NAME}"
-          notes="Raspberry Pi OS Lite (64-bit) image with ptz-controller. See the README to flash it and to set the joystick config."
+          tag="${{ github.event.release.tag_name || github.ref_name }}"
+          notes="Raspberry Pi OS Lite (64-bit) image and application archive for ptz-controller. See the README to flash the image, install the archive, or run ptz-update."
           if gh release view "$tag" >/dev/null 2>&1; then
-            gh release upload "$tag" dist/*.img.xz dist/*.img.xz.sha256 --clobber
+            gh release upload "$tag" dist/* --clobber
           else
-            gh release create "$tag" dist/*.img.xz dist/*.img.xz.sha256 --title "$tag" --notes "$notes"
+            gh release create "$tag" dist/* --title "$tag" --notes "$notes"
           fi
