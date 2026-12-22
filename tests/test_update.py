@@ -1,0 +1,257 @@
+import importlib.machinery
+import importlib.util
+import json
+import os
+import subprocess
+import tarfile
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+UPDATER = ROOT / "image" / "ptz-update"
+
+
+def load_updater():
+    loader = importlib.machinery.SourceFileLoader("ptz_update", str(UPDATER))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+def write_systemctl(path: Path, *, fail_restart: bool = False) -> None:
+    fail = "1" if fail_restart else "0"
+    path.write_text(
+        "#!/bin/bash\n"
+        "set -euo pipefail\n"
+        'echo "$*" >> "$PTZ_SYSTEMCTL_LOG"\n'
+        'if [[ "$1" == "is-active" ]]; then\n'
+        '  if [[ -f "$PTZ_SYSTEMCTL_STATE" ]]; then exit 0; fi\n'
+        "  exit 3\n"
+        "fi\n"
+        'if [[ "$1" == "stop" ]]; then rm -f "$PTZ_SYSTEMCTL_STATE"; exit 0; fi\n'
+        'if [[ "$1" == "start" || "$1" == "restart" ]]; then\n'
+        f'  if [[ "{fail}" == "1" && "$1" == "restart" && ! -f "$PTZ_SYSTEMCTL_FAILED" ]]; then\n'
+        '    touch "$PTZ_SYSTEMCTL_FAILED"\n'
+        "    exit 1\n"
+        "  fi\n"
+        '  touch "$PTZ_SYSTEMCTL_STATE"\n'
+        "  exit 0\n"
+        "fi\n"
+        "exit 0\n",
+        encoding="utf-8",
+    )
+    path.chmod(0o755)
+
+
+def base_env(tmp_path: Path, systemctl: Path) -> dict[str, str]:
+    state = tmp_path / "service.active"
+    state.write_text("active\n", encoding="utf-8")
+    env = os.environ.copy()
+    env.update(
+        {
+            "PTZ_ALLOW_NONROOT": "1",
+            "PTZ_PREFIX": str(tmp_path / "opt" / "ptz-controller"),
+            "PTZ_PREVIOUS": str(tmp_path / "opt" / "ptz-controller.prev"),
+            "PTZ_CONFIG_DIR": str(tmp_path / "etc" / "ptz-controller"),
+            "PTZ_SYSTEMD_DIR": str(tmp_path / "systemd"),
+            "PTZ_BIN_DIR": str(tmp_path / "bin"),
+            "PTZ_SBIN_DIR": str(tmp_path / "sbin"),
+            "PTZ_LIB_DIR": str(tmp_path / "lib"),
+            "PTZ_SYSTEMCTL": str(systemctl),
+            "PTZ_SYSTEMCTL_LOG": str(tmp_path / "systemctl.log"),
+            "PTZ_SYSTEMCTL_STATE": str(state),
+            "PTZ_SYSTEMCTL_FAILED": str(tmp_path / "service.failed-once"),
+            "PTZ_START_TIMEOUT": "2",
+            "PTZ_PYTHON": "python3",
+        }
+    )
+    for key in ("PTZ_PREFIX", "PTZ_CONFIG_DIR", "PTZ_SYSTEMD_DIR", "PTZ_BIN_DIR", "PTZ_SBIN_DIR"):
+        Path(env[key]).mkdir(parents=True, exist_ok=True)
+    prefix = Path(env["PTZ_PREFIX"])
+    prefix.mkdir(parents=True, exist_ok=True)
+    (prefix / "OLD").write_text("previous-app\n", encoding="utf-8")
+    config = Path(env["PTZ_CONFIG_DIR"]) / "config.yaml"
+    config.write_text("station:\n  id: keep-me\n", encoding="utf-8")
+    unit = Path(env["PTZ_SYSTEMD_DIR"]) / "ptz-controller.service"
+    unit.write_text("old-unit\n", encoding="utf-8")
+    return env
+
+
+def build_archive(tmp_path: Path) -> Path:
+    dist = tmp_path / "dist"
+    env = os.environ.copy()
+    env["DIST"] = str(dist)
+    env["VERSION"] = "v9.9.9"
+    subprocess.run(
+        ["bash", str(ROOT / "image" / "build-archive.sh")],
+        check=True,
+        env=env,
+        cwd=ROOT,
+    )
+    archive = dist / "ptz-controller-app-v9.9.9.tar.gz"
+    assert archive.is_file()
+    assert (dist / "ptz-controller-app-v9.9.9.tar.gz.sha256").is_file()
+    return archive
+
+
+def run_update(env: dict[str, str], *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["python3", str(UPDATER), *args],
+        check=False,
+        text=True,
+        capture_output=True,
+        env=env,
+    )
+
+
+def test_archive_contains_installer_and_not_a_disk_image(tmp_path):
+    archive = build_archive(tmp_path)
+    with tarfile.open(archive, "r:gz") as tar:
+        names = tar.getnames()
+    assert "ptz-controller-app-v9.9.9/install.sh" in names
+    assert "ptz-controller-app-v9.9.9/image/ptz-update" in names
+    assert "ptz-controller-app-v9.9.9/src/ptz_controller/cli.py" in names
+    assert "ptz-controller-app-v9.9.9/config/config.example.yaml" in names
+    assert not any(name.endswith(".img") or name.endswith(".img.xz") for name in names)
+
+
+def test_bad_checksum_leaves_app_and_config(tmp_path):
+    archive = build_archive(tmp_path)
+    archive.write_bytes(archive.read_bytes() + b"corrupt")
+    systemctl = tmp_path / "systemctl"
+    write_systemctl(systemctl)
+    env = base_env(tmp_path, systemctl)
+    result = run_update(env, "--archive", str(archive))
+    assert result.returncode != 0
+    assert "SHA256 mismatch" in result.stderr
+    assert (Path(env["PTZ_PREFIX"]) / "OLD").read_text(encoding="utf-8") == "previous-app\n"
+    config = Path(env["PTZ_CONFIG_DIR"]) / "config.yaml"
+    assert config.read_text(encoding="utf-8") == "station:\n  id: keep-me\n"
+
+
+def test_update_replaces_app_and_keeps_config(tmp_path):
+    archive = build_archive(tmp_path)
+    systemctl = tmp_path / "systemctl"
+    write_systemctl(systemctl)
+    env = base_env(tmp_path, systemctl)
+    result = run_update(env, "--archive", str(archive))
+    assert result.returncode == 0, result.stderr
+    prefix = Path(env["PTZ_PREFIX"])
+    assert not (prefix / "OLD").exists()
+    assert (prefix / "bin" / "ptz-controller").exists()
+    assert (prefix / ".ptz-release").read_text(encoding="utf-8").strip() == "v9.9.9"
+    config = Path(env["PTZ_CONFIG_DIR"]) / "config.yaml"
+    assert config.read_text(encoding="utf-8") == "station:\n  id: keep-me\n"
+    unit = Path(env["PTZ_SYSTEMD_DIR"]) / "ptz-controller.service"
+    assert "ExecStart=/opt/ptz-controller/bin/ptz-controller" in unit.read_text(encoding="utf-8")
+    assert (Path(env["PTZ_SBIN_DIR"]) / "ptz-update").is_file()
+    log = Path(env["PTZ_SYSTEMCTL_LOG"]).read_text(encoding="utf-8")
+    assert "restart ptz-controller.service" in log
+    assert not Path(env["PTZ_PREVIOUS"]).exists()
+
+
+def test_failed_smoke_restores_previous_app(tmp_path):
+    archive = build_archive(tmp_path)
+    systemctl = tmp_path / "systemctl"
+    write_systemctl(systemctl)
+    env = base_env(tmp_path, systemctl)
+    env["PTZ_FORCE_SMOKE_FAIL"] = "1"
+    result = run_update(env, "--archive", str(archive))
+    assert result.returncode != 0
+    assert (Path(env["PTZ_PREFIX"]) / "OLD").read_text(encoding="utf-8") == "previous-app\n"
+    config = Path(env["PTZ_CONFIG_DIR"]) / "config.yaml"
+    assert config.read_text(encoding="utf-8") == "station:\n  id: keep-me\n"
+    unit = Path(env["PTZ_SYSTEMD_DIR"]) / "ptz-controller.service"
+    assert unit.read_text(encoding="utf-8") == "old-unit\n"
+    assert Path(env["PTZ_SYSTEMCTL_STATE"]).is_file()
+
+
+def test_failed_restart_restores_previous_app(tmp_path):
+    archive = build_archive(tmp_path)
+    systemctl = tmp_path / "systemctl"
+    write_systemctl(systemctl, fail_restart=True)
+    env = base_env(tmp_path, systemctl)
+    result = run_update(env, "--archive", str(archive))
+    assert result.returncode != 0
+    assert (Path(env["PTZ_PREFIX"]) / "OLD").read_text(encoding="utf-8") == "previous-app\n"
+    config = Path(env["PTZ_CONFIG_DIR"]) / "config.yaml"
+    assert config.read_text(encoding="utf-8") == "station:\n  id: keep-me\n"
+    assert Path(env["PTZ_SYSTEMCTL_STATE"]).is_file()
+
+
+def test_named_release_and_latest_are_requested(tmp_path):
+    archive = build_archive(tmp_path)
+    checksum = Path(str(archive) + ".sha256").read_bytes()
+    payload = archive.read_bytes()
+    seen: list[str] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen.append(self.path)
+            latest = self.path.endswith("/releases/latest")
+            tagged = self.path.endswith("/releases/tags/v9.9.9")
+            if latest or tagged:
+                body = json.dumps(
+                    {
+                        "tag_name": "v9.9.9",
+                        "assets": [
+                            {
+                                "name": archive.name,
+                                "browser_download_url": f"http://127.0.0.1:{self.server.server_port}/archive",
+                            },
+                            {
+                                "name": archive.name + ".sha256",
+                                "browser_download_url": f"http://127.0.0.1:{self.server.server_port}/sha",
+                            },
+                        ],
+                    }
+                ).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            if self.path == "/archive":
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(payload)
+                return
+            if self.path == "/sha":
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(checksum)
+                return
+            self.send_response(404)
+            self.end_headers()
+
+        def log_message(self, format, *args):
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        systemctl = tmp_path / "systemctl"
+        write_systemctl(systemctl)
+        env = base_env(tmp_path, systemctl)
+        env["PTZ_GITHUB_API"] = f"http://127.0.0.1:{server.server_port}"
+        env["PTZ_UPDATE_REPO"] = "example/ptz-control"
+        latest = run_update(env, "latest")
+        assert latest.returncode == 0, latest.stderr
+        named = run_update(env, "9.9.9")
+        assert named.returncode == 0, named.stderr
+    finally:
+        server.shutdown()
+    assert "/repos/example/ptz-control/releases/latest" in seen
+    assert "/repos/example/ptz-control/releases/tags/9.9.9" in seen
+    assert "/repos/example/ptz-control/releases/tags/v9.9.9" in seen
+    config = Path(env["PTZ_CONFIG_DIR"]) / "config.yaml"
+    assert config.read_text(encoding="utf-8") == "station:\n  id: keep-me\n"
+
+
+def test_release_tags_accept_v_prefix():
+    updater = load_updater()
+    assert updater.release_tags("v1.2.3") == ["v1.2.3"]
+    assert updater.release_tags("1.2.3") == ["1.2.3", "v1.2.3"]

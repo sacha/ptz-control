@@ -287,7 +287,7 @@ The deprecated `/press/bank/<page>/<bank>` routes are not called. Companion 5.1 
 
 ## Image
 
-The workflow `.github/workflows/image.yml` runs on `workflow_dispatch` and on tags `v*`. It does not run on pull requests. Pull requests run `.github/workflows/ci.yml` (ruff and pytest) only.
+The workflow `.github/workflows/image.yml` runs on `workflow_dispatch`, on tags `v*`, and when a GitHub release is published. It does not run on pull requests. Pull requests run `.github/workflows/ci.yml` (ruff and pytest) only.
 
 The image job downloads the published **Raspberry Pi OS Lite 64-bit (Debian 13 / Trixie, 2026-12-18)** image:
 
@@ -295,9 +295,45 @@ The image job downloads the published **Raspberry Pi OS Lite 64-bit (Debian 13 /
 
 SHA256 `f825dceb1d0e3429b920a51cd21fb41a20d806e1f4c13290830c320729cc9ccf`, also checked against the `.sha256` file next to the image. `image/build-image.sh` extends the root partition, chroots with `qemu-aarch64-static`, and installs this package into a venv that uses the image's `python3-evdev`, `python3-serial`, `python3-yaml`, and `python3-systemd`. It enables `ptz-controller.service` and `ptz-firstboot.service`. It does not set a password, an SSH key, or a Companion token. The stock first-boot user and resize hooks are left in place, so Raspberry Pi Imager can still set the user, Wi-Fi, and SSH.
 
-Tag builds also attach `dist/ptz-controller-raspios-trixie-arm64-lite.img.xz` to the GitHub release. Workflow-dispatch builds upload it as an artifact (kept 14 days).
+Tag and release builds attach two downloads to the GitHub release:
+
+- `ptz-controller-raspios-trixie-arm64-lite.img.xz` and its `.sha256`, the flashable image
+- `ptz-controller-app-<tag>.tar.gz` and its `.sha256`, the application archive
+
+Workflow-dispatch builds upload the same files as artifacts (kept 14 days) and do not create a release.
 
 This image build was **not** executed here. CI unit tests were. The first real image build is the GitHub Actions run.
+
+### Install the application archive
+
+The archive is the controller, its service files, and the updater. It is not a disk image. On a Raspberry Pi that already runs Raspberry Pi OS and has network access:
+
+```bash
+tar -xzf ptz-controller-app-v0.2.0.tar.gz
+cd ptz-controller-app-v0.2.0
+sudo ./install.sh
+```
+
+`install.sh` installs the Python packages the service needs, creates the `ptz` user if needed, and enables `ptz-controller.service`. It writes `/etc/ptz-controller/config.yaml` from the example only when that file is missing.
+
+### Update without reflashing
+
+The image installs `ptz-update`. On the Pi:
+
+```bash
+sudo ptz-update
+sudo ptz-update v0.2.0
+```
+
+`sudo ptz-update` downloads the application archive from the latest GitHub release of `sacha/ptz-control`. A tag, with or without the leading `v`, selects that release instead. The command checks the release SHA256, replaces `/opt/ptz-controller`, keeps `/etc/ptz-controller/config.yaml`, and restarts `ptz-controller.service` if it was running. A stopped service stays stopped.
+
+If the download, checksum, install, smoke check, or restart fails, the previous application and unit files are put back and the service is started again when it had been running. The config file is not replaced. A private repository needs `PTZ_GITHUB_TOKEN` or `GITHUB_TOKEN` in the environment. The updater does not store that token.
+
+A local archive works without GitHub:
+
+```bash
+sudo ptz-update --archive ptz-controller-app-v0.2.0.tar.gz
+```
 
 ### Flash
 
@@ -324,6 +360,7 @@ The image is 64-bit Lite: Pi 3, 4, 5, and Zero 2 W. It is not a 32-bit image.
 - Companion reachability from the Pi (HTTP API enabled, page/row/column).
 - A documented Astra P1 command for auto-tracking. The public manuals do not include one, so tracking on/off is still a camera-local control (IR F3/F4, OSD, or the camera's web page). Confirm on the real camera that manual pan and tilt are ignored while tracking is on.
 - The image build itself. The workflow is in the repo and was not executed in this environment.
+- A real `ptz-update` on a Pi against a published release. The updater's checksum, config, and rollback paths are covered by unit tests.
 
 ## Tests
 
@@ -331,7 +368,7 @@ The image is 64-bit Lite: Pi 3, 4, 5, and Zero 2 W. It is not a 32-bit image.
 pytest
 ```
 
-Unit tests cover Pelco-D frame bytes (including the manual's worked example), VISCA serial frames, VISCA-over-IP header layout and sequence numbers, button dispatch with fake outputs and a fake HTTP opener, the speed mapper's stop-on-center behavior, center calibration, station packet bytes, last-active arbitration and the hold that keeps a resting stick from cancelling a moving one, a remote packet becoming a Pelco-D frame on the serial owner, two Pelco addresses sharing one serial open, and the debug page saving YAML. No hardware is required.
+Unit tests cover Pelco-D frame bytes (including the manual's worked example), VISCA serial frames, VISCA-over-IP header layout and sequence numbers, button dispatch with fake outputs and a fake HTTP opener, the speed mapper's stop-on-center behavior, center calibration, station packet bytes, last-active arbitration and the hold that keeps a resting stick from cancelling a moving one, a remote packet becoming a Pelco-D frame on the serial owner, two Pelco addresses sharing one serial open, the debug page saving YAML, and `ptz-update` keeping the config, rejecting a bad checksum, and restoring the previous application when the new one fails. No hardware is required.
 
 ## License
 
