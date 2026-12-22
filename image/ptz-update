@@ -296,12 +296,23 @@ def recover_interrupted(layout: Layout) -> None:
     clear_sidecars(layout)
 
 
+def ensure_build_backend(layout: Layout) -> None:
+    """`--no-build-isolation` needs setuptools in the venv or on the system path."""
+    python = layout.prefix / "bin" / "python"
+    probe = run([str(python), "-c", "import setuptools"], check=False)
+    if probe.returncode == 0:
+        return
+    pip = layout.prefix / "bin" / "pip"
+    run([str(pip), "install", "setuptools", "wheel"])
+
+
 def install_venv(layout: Layout, source: Path) -> None:
     if layout.prefix.exists():
         shutil.rmtree(layout.prefix)
     run([layout.python, "-m", "venv", "--system-site-packages", str(layout.prefix)])
     pip = layout.prefix / "bin" / "pip"
     python = layout.prefix / "bin" / "python"
+    ensure_build_backend(layout)
     run(
         [
             str(pip),
@@ -466,6 +477,9 @@ def apply_source(layout: Layout, source: Path, *, install: bool) -> None:
         rollback(layout, was_active or install, config_before)
         if isinstance(exc, UpdateError):
             raise
+        if isinstance(exc, subprocess.CalledProcessError):
+            detail = (exc.stderr or exc.stdout or str(exc)).strip()
+            raise UpdateError(detail) from exc
         raise UpdateError(str(exc)) from exc
     if layout.previous.exists():
         shutil.rmtree(layout.previous)
