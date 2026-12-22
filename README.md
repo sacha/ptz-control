@@ -293,11 +293,12 @@ The image job downloads the published **Raspberry Pi OS Lite 64-bit (Debian 13 /
 
 `https://downloads.raspberrypi.com/raspios_lite_arm64/images/raspios_lite_arm64-2026-12-18/2026-12-18-raspios-trixie-arm64-lite.img.xz`
 
-SHA256 `f825dceb1d0e3429b920a51cd21fb41a20d806e1f4c13290830c320729cc9ccf`, also checked against the `.sha256` file next to the image. `image/build-image.sh` extends the root partition, chroots with `qemu-aarch64-static`, and installs this package into a venv that uses the image's `python3-evdev`, `python3-serial`, `python3-yaml`, and `python3-systemd`. It enables `ptz-controller.service` and `ptz-firstboot.service`. It does not set a password, an SSH key, or a Companion token. The stock first-boot user and resize hooks are left in place, so Raspberry Pi Imager can still set the user, Wi-Fi, and SSH.
+SHA256 `f825dceb1d0e3429b920a51cd21fb41a20d806e1f4c13290830c320729cc9ccf`, also checked against the `.sha256` file next to the image. `image/build-image.sh` extends the root partition, chroots with `qemu-aarch64-static`, and installs this package into a venv that uses the image's `python3-evdev`, `python3-serial`, `python3-yaml`, and `python3-systemd`. It enables `ptz-controller.service` and `ptz-firstboot.service`. It does not set a password, an SSH key, or a Companion token. The official Lite cloud-init files stay on the boot partition (`user-data`, `network-config`, `meta-data`), and first-boot resize stays in place. Raspberry Pi Imager 2 writes those cloud-init files when the OS list entry declares `init_format` `cloudinit-rpi`.
 
-Tag and release builds attach two downloads to the GitHub release:
+Tag and release builds attach these downloads to the GitHub release:
 
 - `ptz-controller-raspios-trixie-arm64-lite.img.xz` and its `.sha256`, the flashable image
+- `ptz-controller.rpi-imager-manifest`, the Raspberry Pi Imager 2 list that declares `init_format` `cloudinit-rpi` and points at that image
 - `ptz-controller-app-<tag>.tar.gz` and its `.sha256`, the application archive
 
 Workflow-dispatch builds upload the same files as artifacts (kept 14 days) and do not create a release.
@@ -337,7 +338,39 @@ sudo ptz-update --archive ptz-controller-app-v0.2.0.tar.gz
 
 ### Flash
 
-Raspberry Pi Imager: choose **Use custom**, select the `.img.xz`, and use Imager's own settings for the username, Wi-Fi, and SSH. The base is official Lite, so those settings still apply. `dd` also works:
+Use Raspberry Pi Imager **2**. Imager 2 shows the Customisation tab when the OS list entry declares `init_format`. This image keeps official Trixie Lite cloud-init, so that value is `cloudinit-rpi`. Load the PTZ controller through the Imager manifest below. Opening the `.img.xz` with **Use custom** leaves `init_format` empty, and Imager 2 then skips Customisation. Imager 1.x writes `firstrun.sh`; Trixie applies cloud-init instead.
+
+The manifest is a separate file from the disk image. In this repository it lives at `image/ptz-controller.rpi-imager-manifest` and points at the latest GitHub release image:
+
+`https://github.com/sacha/ptz-control/releases/latest/download/ptz-controller-raspios-trixie-arm64-lite.img.xz`
+
+A tagged image build also writes `ptz-controller.rpi-imager-manifest` next to the `.img.xz`, with that build's sizes and SHA256 hashes, and attaches it to the release. Prefer the release copy when it is there.
+
+Load the manifest in Imager 2, then set Wi-Fi, SSH, username, and password:
+
+1. Install Raspberry Pi Imager 2 from https://www.raspberrypi.com/software/.
+2. Download `ptz-controller.rpi-imager-manifest` from the GitHub release, or use `image/ptz-controller.rpi-imager-manifest` from this repository.
+3. Open that file. Double-clicking a `.rpi-imager-manifest` file opens it in Imager. You can also choose **App Options** → **Content Repository** → **Edit** → **Use custom file**, select the manifest, then **Apply & Restart**. Or start Imager with `rpi-imager --repo /path/to/ptz-controller.rpi-imager-manifest`.
+4. On **Device**, choose the Pi model.
+5. On **OS**, choose **PTZ Controller (Raspberry Pi OS Lite, 64-bit)**. Imager downloads the release image named in the manifest.
+6. On **Storage**, choose the SD card.
+7. On **Customisation**, set:
+   - **User**: username and password
+   - **Wi-Fi**: SSID and password, unless the Pi will use Ethernet
+   - **Remote access**: enable SSH, with password or a public key
+8. Write the card and wait for verification.
+
+The stock `pi` account on this image is locked, so Imager requires a username and password before it writes.
+
+If you already have the `.img.xz` on disk, write a local manifest that points at that file, then open the new manifest the same way:
+
+```bash
+python3 image/write-imager-manifest.py ptz-controller-raspios-trixie-arm64-lite.img.xz --local -o ptz-controller.rpi-imager-manifest
+```
+
+That command fills in the image size and SHA256. A v0.1.0 image built from an earlier commit still keeps the official cloud-init boot files, so a local manifest is enough to customise it. Rebuilding that image is unnecessary for Imager.
+
+`dd` writes the image and leaves first-boot setup to the official Lite hooks. Apply Imager settings by writing the card through the manifest above.
 
 ```bash
 xzcat ptz-controller-raspios-trixie-arm64-lite.img.xz | sudo dd of=/dev/sdX bs=4M status=progress conv=fsync

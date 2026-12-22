@@ -65,6 +65,19 @@ jobs:
           df -h
       - name: Build Raspberry Pi OS Lite image
         run: sudo bash image/build-image.sh
+      - name: Write Imager manifest
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name || (github.ref_type == 'tag' && github.ref_name) || '' }}
+        run: |
+          set -euo pipefail
+          extra=()
+          if [[ -n "$RELEASE_TAG" ]]; then
+            extra+=(--release-tag "$RELEASE_TAG")
+          fi
+          sudo python3 image/write-imager-manifest.py \
+            dist/ptz-controller-raspios-trixie-arm64-lite.img.xz \
+            -o dist/ptz-controller.rpi-imager-manifest \
+            "${extra[@]}"
       - name: Upload image
         uses: actions/upload-artifact@v7
         with:
@@ -72,6 +85,7 @@ jobs:
           path: |
             dist/*.img.xz
             dist/*.img.xz.sha256
+            dist/ptz-controller.rpi-imager-manifest
           if-no-files-found: error
           retention-days: 14
           compression-level: 0
@@ -98,7 +112,7 @@ jobs:
         run: |
           set -euo pipefail
           tag="${{ github.event.release.tag_name || github.ref_name }}"
-          notes="Raspberry Pi OS Lite (64-bit) image and application archive for ptz-controller. See the README to flash the image, install the archive, or run ptz-update."
+          notes="Raspberry Pi OS Lite (64-bit) image, Imager manifest, and application archive for ptz-controller. See the README to flash the image with Raspberry Pi Imager 2, install the archive, or run ptz-update."
           if gh release view "$tag" >/dev/null 2>&1; then
             gh release upload "$tag" dist/* --clobber
           else
