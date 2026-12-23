@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 import time
 
 from ptz_controller.config import CameraConfig, SerialPortConfig
@@ -22,33 +23,51 @@ class CameraBank:
         self.devices = devices
         self.pool = pool
         self._last_ensure = 0.0
+        self._lock = threading.Lock()
+        self._closed = False
 
     def start(self) -> None:
-        for name, device in self.devices.items():
-            try:
-                device.start()
-            except Exception:
-                logger.exception("camera failed to start id=%s", name)
+        with self._lock:
+            if self._closed:
+                return
+            self._start_devices()
 
     def ensure_started(self) -> None:
         now = time.monotonic()
         if now - self._last_ensure < 2.0:
             return
-        self._last_ensure = now
+        with self._lock:
+            if self._closed:
+                return
+            now = time.monotonic()
+            if now - self._last_ensure < 2.0:
+                return
+            self._last_ensure = now
+            for name, device in self.devices.items():
+                if getattr(device, "ready", True):
+                    continue
+                try:
+                    device.start()
+                except Exception:
+                    logger.exception("camera retry failed id=%s", name)
+
+    def close(self) -> None:
+        with self._lock:
+            self._closed = True
+            for name, device in self.devices.items():
+                try:
+                    device.close()
+                except Exception:
+                    logger.exception("camera failed to close id=%s", name)
+            if self.pool is not None:
+                self.pool.close()
+
+    def _start_devices(self) -> None:
         for name, device in self.devices.items():
-            if getattr(device, "ready", True):
-                continue
             try:
                 device.start()
             except Exception:
-                logger.exception("camera retry failed id=%s", name)
-
-    def close(self) -> None:
-        for name, device in self.devices.items():
-            try:
-                device.close()
-            except Exception:
-                logger.exception("camera failed to close id=%s", name)
+                logger.exception("camera failed to start id=%s", name)
 
     def stop_all(self) -> None:
         for camera_id in self.devices:
