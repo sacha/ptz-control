@@ -21,6 +21,18 @@ def _serve(live: LiveState):
     return httpd, httpd.server_address[1]
 
 
+def _get(port: int, path: str = "/") -> tuple[bytes, str]:
+    with urllib.request.urlopen(f"http://127.0.0.1:{port}{path}") as response:
+        return response.read(), response.headers.get_content_type()
+
+
+def _page_assets(port: int) -> tuple[str, str, str]:
+    page = urllib.request.urlopen(f"http://127.0.0.1:{port}/").read().decode()
+    css = urllib.request.urlopen(f"http://127.0.0.1:{port}/app.css").read().decode()
+    script = urllib.request.urlopen(f"http://127.0.0.1:{port}/app.js").read().decode()
+    return page, css, script
+
+
 def test_debug_page_saves_yaml_and_center(tmp_path):
     path = tmp_path / "config.yaml"
     path.write_text(EXAMPLE.read_text(encoding="utf-8"), encoding="utf-8")
@@ -28,7 +40,7 @@ def test_debug_page_saves_yaml_and_center(tmp_path):
     live.set_axes({"pan": 400, "tilt": None, "zoom": None}, {"pan": 0.0, "tilt": 0.0, "zoom": 0.0})
     httpd, port = _serve(live)
     try:
-        page = urllib.request.urlopen(f"http://127.0.0.1:{port}/").read().decode()
+        page, _css, script = _page_assets(port)
         assert "Calibrated" in page
         assert "Who owns the output" in page
         assert 'data-tab="joystick"' in page
@@ -48,16 +60,16 @@ def test_debug_page_saves_yaml_and_center(tmp_path):
         assert '"pan_up"' in page
         assert '"step_actions"' in page
         assert '"zoom_down"' in page
-        assert "coarse code" in page
-        assert "fine code" in page
-        assert "fine_code" in page
-        assert "Match by name" in page
-        assert "/api/joysticks" in page
+        assert "coarse code" in script
+        assert "fine code" in script
+        assert "fine_code" in script
+        assert "Match by name" in script
+        assert "/api/joysticks" in script
         assert "Scroll wheel Click" in page
         assert "Red button on the stick" in page
-        assert "codeControl" in page
-        assert "mappedPanelControl" in page
-        assert "plain-code" in page
+        assert "codeControl" in script
+        assert "mappedPanelControl" in script
+        assert "plain-code" in script
         assert "Stick ABS_X (blue indicator)" in page
         assert '"value": "ABS_X"' in page
         assert '"value": "304"' in page
@@ -392,11 +404,11 @@ def test_form_page_keeps_unknown_joystick_code_fields_and_unmapped_plain_codes(t
     live = LiveState(load_config(path), path)
     httpd, port = _serve(live)
     try:
-        page = urllib.request.urlopen(f"http://127.0.0.1:{port}/").read().decode()
-        assert "if (!joystickPanel)" in page
-        assert "return textInput(value, {dataset: {field: fieldName}});" in page
-        assert "This code is not in the joystick map. Change it in advanced YAML." in page
-        assert "codeFieldText" in page
+        _page, _css, script = _page_assets(port)
+        assert "if (!joystickPanel)" in script
+        assert "return textInput(value, {dataset: {field: fieldName}});" in script
+        assert "This code is not in the joystick map. Change it in advanced YAML." in script
+        assert "codeFieldText" in script
         mapping = json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/api/config.json"))
         mapping["joystick"]["pan"]["code"] = "ABS_X"
         mapping["joystick"]["pan"]["fine_code"] = 99
@@ -429,12 +441,20 @@ def test_form_page_includes_binding_reorder_and_delete(tmp_path):
     live = LiveState(load_config(path), path)
     httpd, port = _serve(live)
     try:
-        page = urllib.request.urlopen(f"http://127.0.0.1:{port}/").read().decode()
-        assert "Drag to reorder this binding" in page
-        assert "Delete this binding" in page
-        assert "placeDraggedBinding" in page
-        assert "wireBindingDrag" in page
-        assert "The order is only for reading the form" in page
+        page, css, script = _page_assets(port)
+        assert "Drag to reorder this binding" in script
+        assert "Delete this binding" in script
+        assert "placeDraggedBinding" in script
+        assert "wireBindingDrag" in script
+        assert "binding-ghost" in script
+        assert "binding-ghost" in css
+        assert "binding-placeholder" in script
+        assert "binding-placeholder" in css
+        assert "moveBindingPlaceholder" in script
+        assert 'window.addEventListener("pointerup"' in script
+        assert "The order is only for reading the form" in script
+        assert 'href="/app.css"' in page
+        assert 'src="/app.js"' in page
     finally:
         httpd.shutdown()
         httpd.server_close()
@@ -522,6 +542,50 @@ def test_debug_page_serves_favicon(tmp_path):
             assert response.headers.get_content_type() == "image/png"
         assert png.startswith(b"\x89PNG\r\n\x1a\n")
         assert png[16:24] == b"\x00\x00\x00 \x00\x00\x00 "
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def test_debug_page_serves_local_stylesheet_and_script_without_cdn(tmp_path):
+    path = tmp_path / "config.yaml"
+    path.write_text(EXAMPLE.read_text(encoding="utf-8"), encoding="utf-8")
+    live = LiveState(load_config(path), path)
+    httpd, port = _serve(live)
+    try:
+        page, css, script = _page_assets(port)
+        css_bytes, css_type = _get(port, "/app.css")
+        js_bytes, js_type = _get(port, "/app.js")
+        assert css_type == "text/css"
+        assert js_type == "text/javascript"
+        assert css_bytes.decode() == css
+        assert js_bytes.decode() == script
+        assert 'href="/app.css"' in page
+        assert 'src="/app.js"' in page
+        assert "window.PTZ_META" in page
+        assert "app-header" in page
+        assert "status-strip" in page
+        assert "--amber:" in css
+        assert "--teal:" in css
+        assert "nav button.tab.active" in css
+        assert "@media (max-width: 720px)" in css
+        combined = page + css + script
+        for needle in (
+            "cdn.",
+            "unpkg.com",
+            "jsdelivr",
+            "googleapis.com",
+            "cdnjs.",
+            "https://",
+            "http://",
+        ):
+            assert needle not in combined
+        assert "const META = window.PTZ_META;" in script
+        assert "setInterval(tick, 250);" in script
+        assert 'data-tab="config"' in page
+        assert "Advanced: edit YAML" in page
+        assert "Save config" in page
+        assert 'id="yaml"' in page
     finally:
         httpd.shutdown()
         httpd.server_close()
