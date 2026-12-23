@@ -168,8 +168,7 @@ def serve(config_path: str, stop: threading.Event) -> None:
                 device = open_joystick(current.joystick)
             except (DeviceNotFound, OSError) as exc:
                 logger.warning("joystick not ready: %s", exc)
-                if owner is not None:
-                    owner.bank.ensure_started()
+                _ensure_cameras(owner)
                 _sleep(2.0, stop)
                 continue
             try:
@@ -274,6 +273,13 @@ def _start_control(
     control.udp_spec = _udp_spec(config)
 
 
+def _ensure_cameras(owner: SerialOwner | None) -> None:
+    if owner is None:
+        return
+    with owner.lock:
+        owner.bank.ensure_started()
+
+
 def _udp_spec(config: AppConfig) -> tuple[str, str, int] | None:
     if config.station is None:
         return None
@@ -375,8 +381,7 @@ def _session(device, live, stick, mapper, trigger, owner, control, stop) -> None
                     live.set_button(event.code, 0 if event.value == 0 else 1)
                     dispatcher.handle_key(event.code, event.value, time.monotonic())
         now = time.monotonic()
-        if owner is not None:
-            owner.bank.ensure_started()
+        _ensure_cameras(owner)
         mapper.configure(
             AxisShape(config.joystick.pan.deadzone, config.joystick.pan.expo),
             AxisShape(config.joystick.tilt.deadzone, config.joystick.tilt.expo),

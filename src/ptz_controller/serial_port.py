@@ -133,12 +133,26 @@ class SerialPool:
                 return
             ser, refs, _baud, stop = current
             if refs <= 1:
-                stop.set()
-                ser.close()
-                del self._ports[port]
-                logger.info("serial close port=%s", port)
+                self._close_locked(port, ser, stop)
             else:
                 current[1] = refs - 1
+
+    def close(self) -> None:
+        """Drop every remaining handle so a replacement pool can lock the port."""
+
+        with self._lock:
+            for port, current in list(self._ports.items()):
+                ser, _refs, _baud, stop = current
+                self._close_locked(port, ser, stop)
+
+    def _close_locked(self, port: str, ser: object, stop: threading.Event) -> None:
+        stop.set()
+        try:
+            ser.close()  # type: ignore[attr-defined]
+        except Exception:
+            logger.exception("serial close failed port=%s", port)
+        self._ports.pop(port, None)
+        logger.info("serial close port=%s", port)
 
     def _note_tx(self, port: str, frame: bytes) -> None:
         monitor = self._monitor
