@@ -5,7 +5,9 @@ from __future__ import annotations
 import json
 import logging
 import threading
+from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from importlib.resources import files
 from urllib.parse import urlparse
 
 from ptz_controller.actions import DISCRETE_PTZ, LENS_DIRECTION, MODIFIER_PTZ, STEP_DIRECTION
@@ -33,6 +35,11 @@ PTZ_ACTIONS = tuple(
 LENS_ACTIONS = tuple(sorted(LENS_DIRECTION))
 STEP_ACTIONS = tuple(sorted(STEP_DIRECTION))
 PRESET_ACTIONS = ("preset_clear", "preset_recall", "preset_store")
+STATIC_FILES = {
+    "/favicon.ico": ("favicon.ico", "image/x-icon"),
+    "/favicon.svg": ("favicon.svg", "image/svg+xml"),
+    "/favicon-32.png": ("favicon-32.png", "image/png"),
+}
 
 PAGE = """<!DOCTYPE html>
 <html lang="en">
@@ -40,6 +47,9 @@ PAGE = """<!DOCTYPE html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>PTZ controller</title>
+<link rel="icon" href="/favicon.ico" sizes="any">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="/favicon-32.png" type="image/png" sizes="32x32">
 <style>
   body { font-family: sans-serif; margin: 1.25rem; line-height: 1.4; max-width: 64rem; }
   h1 { font-size: 1.3rem; }
@@ -1486,6 +1496,11 @@ def page_html() -> str:
     return PAGE.replace("__META__", json.dumps(meta))
 
 
+@lru_cache(maxsize=8)
+def static_bytes(name: str) -> bytes:
+    return files("ptz_controller").joinpath("static", name).read_bytes()
+
+
 def start_web(live: LiveState) -> ThreadingHTTPServer:
     config = live.get_config()
     httpd = ThreadingHTTPServer((config.web.host, config.web.port), _handler(live))
@@ -1515,6 +1530,14 @@ def _handler(live: LiveState):
             path = urlparse(self.path).path
             if path == "/":
                 self._send(200, "text/html; charset=utf-8", page_html())
+            elif path in STATIC_FILES:
+                name, content_type = STATIC_FILES[path]
+                try:
+                    body = static_bytes(name)
+                except OSError:
+                    self._send(404, "text/plain; charset=utf-8", "not found")
+                    return
+                self._send(200, content_type, body)
             elif path == "/api/state":
                 snapshot = live.snapshot()
                 current = live.get_config()

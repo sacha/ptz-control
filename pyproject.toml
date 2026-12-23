@@ -24,7 +24,7 @@ ptz-controller = "ptz_controller.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-ptz_controller = ["data/*.yaml"]
+ptz_controller = ["data/*.yaml", "static/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

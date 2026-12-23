@@ -493,3 +493,36 @@ def test_form_save_persists_reordered_and_deleted_bindings(tmp_path):
         httpd.shutdown()
         httpd.server_close()
 
+
+def test_debug_page_serves_favicon(tmp_path):
+    path = tmp_path / "config.yaml"
+    path.write_text(EXAMPLE.read_text(encoding="utf-8"), encoding="utf-8")
+    live = LiveState(load_config(path), path)
+    httpd, port = _serve(live)
+    try:
+        page = urllib.request.urlopen(f"http://127.0.0.1:{port}/").read().decode()
+        assert 'href="/favicon.ico"' in page
+        assert 'href="/favicon.svg"' in page
+        assert 'href="/favicon-32.png"' in page
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/favicon.ico") as response:
+            icon = response.read()
+            assert response.status == 200
+            assert response.headers.get_content_type() == "image/x-icon"
+        assert icon[:4] == b"\x00\x00\x01\x00"
+        assert int.from_bytes(icon[4:6], "little") >= 2
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/favicon.svg") as response:
+            svg = response.read()
+            assert response.status == 200
+            assert response.headers.get_content_type() == "image/svg+xml"
+        assert b"<svg" in svg
+        assert b"PTZ camera" in svg
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/favicon-32.png") as response:
+            png = response.read()
+            assert response.status == 200
+            assert response.headers.get_content_type() == "image/png"
+        assert png.startswith(b"\x89PNG\r\n\x1a\n")
+        assert png[16:24] == b"\x00\x00\x00 \x00\x00\x00 "
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
