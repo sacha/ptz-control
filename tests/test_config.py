@@ -39,6 +39,11 @@ def test_example_config_loads_with_axes_unset():
     save = next(binding for binding in config.buttons if binding.action == "ptz:preset_save")
     assert save.preset is None
     assert save.edge == "hold"
+    pan_up = next(binding for binding in config.buttons if binding.action == "ptz:pan_up")
+    assert pan_up.step == 0.25
+    assert pan_up.edge == "press"
+    zoom_down = next(binding for binding in config.buttons if binding.action == "ptz:zoom_down")
+    assert zoom_down.step == 0.5
 
 
 def test_two_serial_protocols_cannot_share_a_port(tmp_path):
@@ -104,6 +109,58 @@ buttons:
     )
     with pytest.raises(ConfigError, match="does not take preset"):
         load_config(path)
+
+
+def test_step_binding_requires_step_and_rejects_hold(tmp_path):
+    path = tmp_path / "config.yaml"
+    path.write_text(
+        """
+joystick:
+  name_contains: panel
+  pan: {code: null, deadzone: 0, expo: 0}
+  tilt: {code: null, deadzone: 0, expo: 0}
+  zoom: {code: null, deadzone: 0, expo: 0}
+buttons:
+  - {name: pan, code: 50, edge: press, action: ptz:pan_up}
+""",
+        encoding="utf-8",
+    )
+    with pytest.raises(ConfigError, match="requires step"):
+        load_config(path)
+    path.write_text(
+        """
+joystick:
+  name_contains: panel
+  pan: {code: null, deadzone: 0, expo: 0}
+  tilt: {code: null, deadzone: 0, expo: 0}
+  zoom: {code: null, deadzone: 0, expo: 0}
+buttons:
+  - {name: pan, code: 50, edge: hold, action: ptz:pan_up, step: 0.2}
+""",
+        encoding="utf-8",
+    )
+    with pytest.raises(ConfigError, match="one-shot"):
+        load_config(path)
+
+
+def test_step_binding_loads_axis_direction_and_amount(tmp_path):
+    path = tmp_path / "config.yaml"
+    path.write_text(
+        """
+joystick:
+  name_contains: panel
+  pan: {code: null, deadzone: 0, expo: 0}
+  tilt: {code: null, deadzone: 0, expo: 0}
+  zoom: {code: null, deadzone: 0, expo: 0}
+buttons:
+  - {name: pan, code: 50, edge: press, action: ptz:pan_down, step: 0.4, pulse_ms: 120}
+""",
+        encoding="utf-8",
+    )
+    binding = load_config(path).buttons[0]
+    assert binding.action == "ptz:pan_down"
+    assert binding.step == 0.4
+    assert binding.pulse_ms == 120
 
 
 def test_preset_save_loads_without_a_preset_number(tmp_path):

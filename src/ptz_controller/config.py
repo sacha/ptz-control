@@ -9,7 +9,13 @@ from pathlib import Path
 
 import yaml
 
-from ptz_controller.actions import DISCRETE_PTZ, LENS_DIRECTION, MODIFIER_PTZ, ButtonBinding
+from ptz_controller.actions import (
+    DISCRETE_PTZ,
+    LENS_DIRECTION,
+    MODIFIER_PTZ,
+    STEP_DIRECTION,
+    ButtonBinding,
+)
 from ptz_controller.companion import ENDPOINTS, CompanionAction, CompanionConnection
 
 EDGES = {"press", "down", "up", "hold"}
@@ -672,7 +678,9 @@ def _button(
 ) -> ButtonBinding:
     where = f"buttons[{index}]"
     data = _mapping(raw, where)
-    _reject_unknown(data, {"name", "code", "edge", "action", "preset", "pulse_ms", "camera"}, where)
+    _reject_unknown(
+        data, {"name", "code", "edge", "action", "preset", "pulse_ms", "camera", "step"}, where
+    )
     name = _str(data.get("name"), f"{where}.name")
     edge = _str(data.get("edge"), f"{where}.edge")
     if edge not in EDGES:
@@ -690,15 +698,18 @@ def _button(
     camera = data.get("camera")
     if camera is not None:
         camera = _str(camera, f"{where}.camera")
+    step = data.get("step")
+    if step is not None:
+        step = _step_amount(step, f"{where}.step")
     if kind == "companion":
         if target not in companion.actions:
             raise ConfigError(f"{where} references unknown companion action {target!r}")
-        if preset is not None or pulse is not None or camera is not None:
+        if preset is not None or pulse is not None or camera is not None or step is not None:
             raise ConfigError(
-                f"{where} companion binding does not take preset, pulse_ms, or camera"
+                f"{where} companion binding does not take preset, pulse_ms, camera, or step"
             )
     elif kind == "ptz":
-        _check_ptz_binding(where, target, edge, preset, pulse, camera, camera_ids)
+        _check_ptz_binding(where, target, edge, preset, pulse, camera, camera_ids, step)
     else:
         raise ConfigError(f"{where}.action kind must be companion or ptz")
     return ButtonBinding(
@@ -709,6 +720,7 @@ def _button(
         preset=preset,
         pulse_ms=pulse,
         camera=camera,
+        step=step,
     )
 
 
@@ -720,12 +732,13 @@ def _check_ptz_binding(
     pulse: int | None,
     camera: str | None,
     camera_ids: set[str],
+    step: float | None,
 ) -> None:
     if target == "select_camera":
         if edge == "hold":
             raise ConfigError(f"{where} select_camera is a one-shot; use edge press, down, or up")
-        if preset is not None or pulse is not None:
-            raise ConfigError(f"{where} select_camera does not take preset or pulse_ms")
+        if preset is not None or pulse is not None or step is not None:
+            raise ConfigError(f"{where} select_camera does not take preset, pulse_ms, or step")
         if camera is None:
             raise ConfigError(f"{where} select_camera requires camera")
         if camera not in camera_ids:
@@ -738,10 +751,14 @@ def _check_ptz_binding(
             raise ConfigError(f"{where} {target} does not take preset")
         if pulse is not None:
             raise ConfigError(f"{where} {target} does not take pulse_ms")
+        if step is not None:
+            raise ConfigError(f"{where} {target} does not take step")
         return
     if target in LENS_DIRECTION:
         if preset is not None:
             raise ConfigError(f"{where} does not take preset")
+        if step is not None:
+            raise ConfigError(f"{where} does not take step")
         held = edge == "hold"
         pulsed = edge == "press" and pulse is not None
         if not held and not pulsed:
@@ -752,9 +769,25 @@ def _check_ptz_binding(
         if edge == "hold" and pulse is not None:
             raise ConfigError(f"{where} hold bindings must not set pulse_ms")
         return
+    if target in STEP_DIRECTION:
+        if preset is not None:
+            raise ConfigError(f"{where} {target} does not take preset")
+        if edge == "hold":
+            raise ConfigError(f"{where} {target} is a one-shot; use edge press, down, or up")
+        if step is None:
+            raise ConfigError(f"{where} {target} requires step")
+        return
+    if step is not None:
+        raise ConfigError(f"{where} {target} does not take step")
     if target not in DISCRETE_PTZ:
         known = ", ".join(
-            sorted(set(LENS_DIRECTION) | DISCRETE_PTZ | MODIFIER_PTZ | {"select_camera"})
+            sorted(
+                set(LENS_DIRECTION)
+                | set(STEP_DIRECTION)
+                | DISCRETE_PTZ
+                | MODIFIER_PTZ
+                | {"select_camera"}
+            )
         )
         raise ConfigError(f"{where} unknown ptz action {target!r}; known: {known}")
     if edge == "hold":
@@ -823,6 +856,15 @@ def _optional_str(value: object, where: str) -> str | None:
     if value is None:
         return None
     return _str(value, where)
+
+
+def _step_amount(value: object, where: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ConfigError(f"{where} must be a number")
+    amount = float(value)
+    if not 0.0 < amount <= 1.0:
+        raise ConfigError(f"{where} must be greater than 0 and at most 1")
+    return amount
 
 
 def _int(

@@ -1,8 +1,11 @@
 import logging
 
-from ptz_controller.actions import ButtonBinding, Dispatcher
+import pytest
+
+from ptz_controller.actions import STEP_DIRECTION, ButtonBinding, Dispatcher
 from ptz_controller.companion import CompanionAction, CompanionClient, CompanionConnection
 from ptz_controller.outputs import OutputHub
+from ptz_controller.protocols.base import Motion
 from ptz_controller.protocols.pelco_d import PelcoD
 from ptz_controller.protocols.pelco_p import PelcoP
 from ptz_controller.protocols.visca import ViscaSerial
@@ -20,6 +23,9 @@ class _Companion:
 class _Hub:
     def __init__(self):
         self.calls = []
+        self.pan = 0.0
+        self.tilt = 0.0
+        self.zoom = 0.0
 
     def preset_recall(self, preset):
         self.calls.append(("recall", preset))
@@ -35,6 +41,14 @@ class _Hub:
 
     def set_focus(self, direction):
         self.calls.append(("focus", direction))
+
+    def move(self, pan, tilt, zoom):
+        self.pan, self.tilt, self.zoom = pan, tilt, zoom
+        self.calls.append(("move", pan, tilt, zoom))
+
+    def stop_motion(self):
+        self.pan = self.tilt = self.zoom = 0.0
+        self.calls.append(("stop",))
 
 
 class _Boom:
@@ -265,6 +279,98 @@ def test_select_camera_stays_on_the_hub():
     )
     dispatcher.handle_key(30, 1, now=0)
     assert hub.calls == [("select", "astra")]
+
+
+@pytest.mark.parametrize(
+    ("action", "expected"),
+    [
+        ("pan_up", (0.25, 0.0, 0.0)),
+        ("pan_down", (-0.25, 0.0, 0.0)),
+        ("tilt_up", (0.0, 0.25, 0.0)),
+        ("tilt_down", (0.0, -0.25, 0.0)),
+        ("zoom_up", (0.0, 0.0, 0.25)),
+        ("zoom_down", (0.0, 0.0, -0.25)),
+    ],
+)
+def test_step_press_moves_one_axis_then_stops(action, expected):
+    hub = _Hub()
+    dispatcher = Dispatcher(
+        [ButtonBinding("step", 50, "press", f"ptz:{action}", step=0.25, pulse_ms=80)],
+        hub,
+        _Companion(),
+    )
+    dispatcher.handle_key(50, 1, now=1.0)
+    dispatcher.handle_key(50, 2, now=1.02)
+    dispatcher.poll(1.04)
+    dispatcher.handle_key(50, 0, now=1.05)
+    dispatcher.poll(1.08)
+    assert hub.calls[0] == ("move", *expected)
+    assert hub.calls[-1] == ("stop",)
+    assert all(call[0] == "move" for call in hub.calls[:-1])
+    assert hub.pan == hub.tilt == hub.zoom == 0.0
+
+
+def test_configured_step_sets_the_drive_amount():
+    hub = _Hub()
+    dispatcher = Dispatcher(
+        [
+            ButtonBinding("small", 51, "press", "ptz:pan_up", step=0.2, pulse_ms=50),
+            ButtonBinding("large", 52, "press", "ptz:tilt_down", step=0.6, pulse_ms=50),
+        ],
+        hub,
+        _Companion(),
+    )
+    dispatcher.handle_key(51, 1, now=0)
+    dispatcher.poll(0.05)
+    dispatcher.handle_key(52, 1, now=1.0)
+    dispatcher.poll(1.05)
+    assert hub.calls[0] == ("move", 0.2, 0.0, 0.0)
+    assert ("move", 0.0, -0.6, 0.0) in hub.calls
+    assert hub.calls.count(("stop",)) == 2
+
+
+@pytest.mark.parametrize(
+    ("action", "motion"),
+    [
+        ("pan_up", Motion(pan=0.4)),
+        ("pan_down", Motion(pan=-0.4)),
+        ("tilt_up", Motion(tilt=0.4)),
+        ("tilt_down", Motion(tilt=-0.4)),
+        ("zoom_up", Motion(zoom=0.4)),
+        ("zoom_down", Motion(zoom=-0.4)),
+    ],
+)
+def test_step_uses_existing_movement_commands_on_every_protocol(action, motion):
+    pelco_d = PelcoD(address=1, writer=(pelco_d_frames := []).append)
+    pelco_p = PelcoP(address=1, writer=(pelco_p_frames := []).append)
+    visca = ViscaSerial(address=1, writer=(visca_frames := []).append)
+    visca_ip_sock = _ViscaIPSocket()
+    visca_ip = ViscaIP("192.0.2.40", 52381, socket_factory=lambda: visca_ip_sock)
+    visca_ip.start()
+    hub = OutputHub([pelco_d, pelco_p, visca, visca_ip])
+    dispatcher = Dispatcher(
+        [ButtonBinding("step", 60, "press", f"ptz:{action}", step=0.4, pulse_ms=40)],
+        hub,
+        _Companion(),
+    )
+    dispatcher.handle_key(60, 1, now=0)
+    dispatcher.poll(0.04)
+
+    expected_d = PelcoD(address=1, writer=(want_d := []).append)
+    expected_p = PelcoP(address=1, writer=(want_p := []).append)
+    expected_v = ViscaSerial(address=1, writer=(want_v := []).append)
+    expected_d.apply(motion)
+    expected_d.apply(Motion(), stop_axes=True)
+    expected_p.apply(motion)
+    expected_p.apply(Motion(), stop_axes=True)
+    expected_v.apply(motion)
+    expected_v.apply(Motion(), stop_axes=True)
+    assert pelco_d_frames == want_d
+    assert pelco_p_frames == want_p
+    assert visca_frames == want_v
+    payloads = [packet[8:] for packet in visca_ip_sock.sent[1:]]
+    assert payloads == want_v
+    assert action in STEP_DIRECTION
 
 
 def test_hub_fans_out_and_keeps_going_when_one_output_fails(caplog):
