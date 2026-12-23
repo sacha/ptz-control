@@ -30,6 +30,12 @@ def test_debug_page_saves_yaml_and_center(tmp_path):
         page = urllib.request.urlopen(f"http://127.0.0.1:{port}/").read().decode()
         assert "Calibrated" in page
         assert "Who owns the output" in page
+        assert 'href="#joystick"' in page
+        assert 'href="#serial"' in page
+        assert "Joystick" in page
+        serial = json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/api/serial"))
+        assert serial["owns_serial"] is True
+        assert serial["events"] == []
         assert "Advanced: edit YAML" in page
         assert "Save config" in page
         assert 'id="config-form"' in page

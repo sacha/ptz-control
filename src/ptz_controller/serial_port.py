@@ -77,9 +77,10 @@ def serial_port_choices(configured: Iterable[str]) -> list[dict[str, str | bool]
 
 
 class SerialPool:
-    def __init__(self) -> None:
+    def __init__(self, monitor: object | None = None) -> None:
         self._lock = threading.Lock()
         self._ports: dict[str, list] = {}
+        self._monitor = monitor
 
     def acquire(self, port: str, baud: int) -> Callable[[bytes], None]:
         with self._lock:
@@ -96,10 +97,19 @@ class SerialPool:
                     timeout=0,
                     exclusive=True,
                 )
-                self._ports[port] = [ser, 1, baud]
+                stop = threading.Event()
+                self._ports[port] = [ser, 1, baud, stop]
+                if self._monitor is not None:
+                    thread = threading.Thread(
+                        target=self._read_loop,
+                        args=(port, stop),
+                        name=f"serial-rx-{port}",
+                        daemon=True,
+                    )
+                    thread.start()
                 logger.info("serial open port=%s baud=%s", port, baud)
             else:
-                _ser, refs, open_baud = current
+                _ser, refs, open_baud, _stop = current
                 if open_baud != baud:
                     raise RuntimeError(f"{port} is already open at {open_baud} baud, not {baud}")
                 current[1] = refs + 1
@@ -112,6 +122,7 @@ class SerialPool:
                 ser = held[0]
                 ser.write(frame)
                 ser.flush()
+            self._note_tx(port, frame)
 
         return write
 
@@ -120,10 +131,45 @@ class SerialPool:
             current = self._ports.get(port)
             if current is None:
                 return
-            ser, refs, _baud = current
+            ser, refs, _baud, stop = current
             if refs <= 1:
+                stop.set()
                 ser.close()
                 del self._ports[port]
                 logger.info("serial close port=%s", port)
             else:
                 current[1] = refs - 1
+
+    def _note_tx(self, port: str, frame: bytes) -> None:
+        monitor = self._monitor
+        if monitor is None:
+            return
+        try:
+            monitor.note_tx(port, frame)  # type: ignore[attr-defined]
+        except Exception:
+            logger.exception("serial monitor tx failed port=%s", port)
+
+    def _read_loop(self, port: str, stop: threading.Event) -> None:
+        while not stop.wait(0.05):
+            try:
+                data = self._read_waiting(port)
+            except Exception:
+                logger.exception("serial monitor rx failed port=%s", port)
+                continue
+            if not data or self._monitor is None:
+                continue
+            try:
+                self._monitor.note_rx(port, data)  # type: ignore[attr-defined]
+            except Exception:
+                logger.exception("serial monitor rx record failed port=%s", port)
+
+    def _read_waiting(self, port: str) -> bytes:
+        with self._lock:
+            held = self._ports.get(port)
+            if held is None:
+                return b""
+            ser = held[0]
+            waiting = getattr(ser, "in_waiting", 0) or 0
+            if waiting <= 0:
+                return b""
+            return ser.read(min(int(waiting), 256))

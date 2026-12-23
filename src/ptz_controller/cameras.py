@@ -10,6 +10,7 @@ from ptz_controller.protocols.base import CameraControl, Motion
 from ptz_controller.protocols.pelco_d import PelcoD
 from ptz_controller.protocols.visca import ViscaSerial
 from ptz_controller.protocols.visca_ip import ViscaIP
+from ptz_controller.serial_monitor import SerialMonitor
 from ptz_controller.serial_port import SerialPool
 
 logger = logging.getLogger(__name__)
@@ -92,8 +93,9 @@ class CameraBank:
 def build_cameras(
     cameras: list[CameraConfig] | tuple[CameraConfig, ...],
     serial_ports: tuple[SerialPortConfig, ...] | list[SerialPortConfig] = (),
+    monitor: SerialMonitor | None = None,
 ) -> CameraBank:
-    pool = SerialPool()
+    pool = SerialPool(monitor)
     devices: dict[str, CameraControl] = {}
     baud_for = {item.port: item.baud for item in serial_ports}
     for camera in cameras:

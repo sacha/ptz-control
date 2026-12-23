@@ -6,6 +6,7 @@ import threading
 from pathlib import Path
 
 from ptz_controller.config import AppConfig, owns_serial
+from ptz_controller.serial_monitor import SerialMonitor
 
 
 def initial_camera(config: AppConfig) -> str | None:
@@ -31,6 +32,7 @@ class LiveState:
         self.selected_camera = initial_camera(config)
         self.leases: list[dict] = []
         self.on_reload = None
+        self.serial_monitor = SerialMonitor()
 
     def get_config(self) -> AppConfig:
         with self._lock:
