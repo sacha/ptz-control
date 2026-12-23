@@ -614,6 +614,17 @@ FORM_HELP_KEYS = (
     "companion_column",
     "companion_endpoint",
     "companion_new_action",
+    "section_macros",
+    "macro_name",
+    "macro_delete",
+    "macro_step_camera",
+    "macro_step_action",
+    "macro_step_preset",
+    "macro_step_pulse",
+    "macro_step_step",
+    "macro_step_delete",
+    "macro_add_step",
+    "macro_add",
     "section_buttons",
     "button_drag",
     "button_delete",
@@ -623,6 +634,7 @@ FORM_HELP_KEYS = (
     "button_kind",
     "button_ptz",
     "button_companion",
+    "button_macro",
     "button_camera",
     "button_preset",
     "button_pulse",
@@ -682,7 +694,14 @@ FORM_FIELD_HELP = (
     ('field("kind", kindSelect, "button_kind")', "button_kind"),
     ('field("PTZ action", ptzTarget, "button_ptz")', "button_ptz"),
     ('field("Companion action", companionTarget, "button_companion")', "button_companion"),
+    ('field("macro", macroTarget, "button_macro")', "button_macro"),
     ('field("camera", camera, "button_camera")', "button_camera"),
+    ('field("camera", camera, "macro_step_camera")', "macro_step_camera"),
+    ('field("PTZ action", action, "macro_step_action")', "macro_step_action"),
+    ('field("preset", preset, "macro_step_preset")', "macro_step_preset"),
+    ('field("pulse ms", pulse, "macro_step_pulse")', "macro_step_pulse"),
+    ('field("step", stepAmount, "macro_step_step")', "macro_step_step"),
+    ('field("name", name, "macro_name")', "macro_name"),
     ('field("preset", preset, "button_preset")', "button_preset"),
     ('field("pulse ms", pulse, "button_pulse")', "button_pulse"),
     ('field("step", step, "button_step")', "button_step"),
@@ -725,6 +744,7 @@ def test_config_form_tooltips_cover_every_field_and_section(tmp_path):
         assert 'setLegend(stationBox, "Station and serial owner", "section_station")' in script
         assert 'setLegend(webBox, "Web", "section_web")' in script
         assert 'setLegend(companionBox, "Companion", "section_companion")' in script
+        assert 'setLegend(macrosBox, "Macros", "section_macros")' in script
         assert 'setLegend(buttonsBox, "Button bindings", "section_buttons")' in script
         assert 'helpButton("section_axes", "Axes")' in script
         assert 'pan: "axis_pan"' in script
@@ -779,6 +799,63 @@ def test_debug_page_serves_local_stylesheet_and_script_without_cdn(tmp_path):
         assert "Advanced: edit YAML" in page
         assert "Save config" in page
         assert 'id="yaml"' in page
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def test_form_save_writes_macros(tmp_path):
+    path = tmp_path / "config.yaml"
+    path.write_text(EXAMPLE.read_text(encoding="utf-8"), encoding="utf-8")
+    live = LiveState(load_config(path), path)
+    httpd, port = _serve(live)
+    try:
+        mapping = json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/api/config.json"))
+        assert mapping["macros"][0]["name"] == "scene-wide"
+        mapping["macros"][0]["steps"].append(
+            {"camera": "astra", "action": "ptz:home"}
+        )
+        mapping["macros"].append(
+            {
+                "name": "stage-left",
+                "steps": [
+                    {"camera": "cam2", "action": "ptz:preset_recall", "preset": 4},
+                    {"camera": "astra", "action": "ptz:preset_recall", "preset": 2},
+                ],
+            }
+        )
+        mapping["buttons"].append(
+            {"name": "stage-left", "code": None, "edge": "press", "action": "macro:stage-left"}
+        )
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{port}/api/config.json",
+            data=json.dumps(mapping).encode(),
+            method="PUT",
+            headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(request) as response:
+            assert response.status == 204
+        saved = load_config(path)
+        assert [macro.name for macro in saved.macros] == ["scene-wide", "stage-left"]
+        assert saved.macros[0].steps[-1].action == "ptz:home"
+        assert saved.macros[1].steps[0].camera == "cam2"
+        assert any(binding.action == "macro:stage-left" for binding in saved.buttons)
+        bad = dict(mapping)
+        bad["macros"] = [
+            {"name": "broken", "steps": [{"camera": "missing", "action": "ptz:home"}]}
+        ]
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{port}/api/config.json",
+            data=json.dumps(bad).encode(),
+            method="PUT",
+            headers={"Content-Type": "application/json"},
+        )
+        try:
+            urllib.request.urlopen(request)
+            raise AssertionError("unknown macro camera was accepted")
+        except urllib.error.HTTPError as exc:
+            assert exc.code == 400
+            assert "unknown camera" in exc.read().decode()
     finally:
         httpd.shutdown()
         httpd.server_close()

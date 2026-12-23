@@ -145,6 +145,20 @@ companion:
       column: 2
       endpoint: press
 
+# A macro is a named sequence of camera actions. A button with
+# action: macro:<name> runs every step. Each step names a camera, so one
+# press can recall a different preset on each camera. Serial cameras and
+# VISCA-over-IP cameras both work. Single-action bindings stay as they are.
+macros:
+  - name: scene-wide
+    steps:
+      - camera: astra
+        action: ptz:preset_recall
+        preset: 7
+      - camera: cam2
+        action: ptz:preset_recall
+        preset: 3
+
 # Bindings with code: null are templates. They are skipped until you set a code.
 # Lens actions (iris/focus drive) must be edge: hold, or edge: press with pulse_ms,
 # so a stop is sent on release. The panel has no focus or iris axis.
@@ -271,3 +285,7 @@ buttons:
     edge: press
     action: ptz:zoom_down
     step: 0.5
+  - name: scene-wide
+    code: null
+    edge: press
+    action: macro:scene-wide

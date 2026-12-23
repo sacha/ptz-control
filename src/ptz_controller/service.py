@@ -341,7 +341,7 @@ def _session(device, live, stick, mapper, trigger, owner, control, stop) -> None
     logger.info("joystick open path=%s name=%s", device.path, device.name)
     opened = (config.joystick.path, config.joystick.name_contains)
     generation = live.generation
-    dispatcher = Dispatcher(config.buttons, stick, trigger)
+    dispatcher = Dispatcher(config.buttons, stick, trigger, config.macros)
     watched = _watch(device, config)
     raw = _raw_values(watched, {})
     stick_set = _StickSet()
@@ -362,7 +362,7 @@ def _session(device, live, stick, mapper, trigger, owner, control, stop) -> None
                 return
             generation = live.generation
             trigger.client = _client(config)
-            dispatcher = Dispatcher(config.buttons, stick, trigger)
+            dispatcher = Dispatcher(config.buttons, stick, trigger, config.macros)
             watched = _watch(device, config)
             raw = _raw_values(watched, raw)
             stick_set.sync(config, raw, watched)

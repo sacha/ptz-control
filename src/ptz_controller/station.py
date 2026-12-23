@@ -117,6 +117,42 @@ class StickOutput:
         self.live.set_selected(camera_id)
         logger.info("selected camera=%s", camera_id)
 
+    def action_on_camera(self, camera_id: str | None, name: str, arg: int) -> None:
+        if not camera_id:
+            logger.warning("no camera; dropped %s", name)
+            return
+        self._submit(
+            ActionPacket(self.live.station_id(), self._seq(), camera_id, name, arg)
+        )
+
+    def motion_on_camera(
+        self,
+        camera_id: str | None,
+        pan: float,
+        tilt: float,
+        zoom: float,
+        focus: int,
+        iris: int,
+        *,
+        active: bool,
+    ) -> None:
+        if not camera_id:
+            logger.warning("no camera; dropped motion")
+            return
+        self._submit(
+            MotionPacket(
+                self.live.station_id(),
+                self._seq(),
+                camera_id,
+                active,
+                pan,
+                tilt,
+                zoom,
+                focus,
+                iris,
+            )
+        )
+
     def preset_store(self, preset: int | None) -> None:
         self._action("preset_store", preset or 0)
 
@@ -197,9 +233,7 @@ class StickOutput:
         if not camera:
             logger.warning("no camera selected; dropped %s", name)
             return
-        self._submit(
-            ActionPacket(self.live.station_id(), self._seq(), camera, name, arg)
-        )
+        self.action_on_camera(camera, name, arg)
 
 
 def bind_udp(host: str, port: int) -> socket.socket:
