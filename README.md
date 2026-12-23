@@ -323,7 +323,7 @@ The deprecated `/press/bank/<page>/<bank>` routes are not called. Companion 5.1 
 
 ## Image
 
-The workflow `.github/workflows/image.yml` runs on `workflow_dispatch`, on tags `v*`, and when a GitHub release is published. It does not run on pull requests. Pull requests run `.github/workflows/ci.yml` (ruff and pytest) only.
+The workflow `.github/workflows/image.yml` runs on `workflow_dispatch` and on tags `v*`. It does not run on pull requests, and it does not run again when that tag's GitHub release is published. Pull requests run `.github/workflows/ci.yml` (ruff and pytest) only. Each merge to `main` runs `.github/workflows/archive.yml`, which builds and publishes the application archive without building a disk image.
 
 The image job downloads the published **Raspberry Pi OS Lite 64-bit (Debian 13 / Trixie, 2026-12-18)** image:
 
@@ -331,7 +331,7 @@ The image job downloads the published **Raspberry Pi OS Lite 64-bit (Debian 13 /
 
 SHA256 `f825dceb1d0e3429b920a51cd21fb41a20d806e1f4c13290830c320729cc9ccf`, also checked against the `.sha256` file next to the image. `image/build-image.sh` extends the root partition, chroots with `qemu-aarch64-static`, and installs this package into a venv that uses the image's `python3-evdev`, `python3-serial`, `python3-yaml`, and `python3-systemd`. It enables `ptz-controller.service` and `ptz-firstboot.service`. It does not set a password, an SSH key, or a Companion token. The official Lite cloud-init files stay on the boot partition (`user-data`, `network-config`, `meta-data`), and first-boot resize stays in place. Raspberry Pi Imager 2 writes those cloud-init files when the OS list entry declares `init_format` `cloudinit-rpi`.
 
-Tag and release builds attach these downloads to the GitHub release:
+Tag builds attach these downloads to the GitHub release:
 
 - `ptz-controller-raspios-trixie-arm64-lite.img.xz` and its `.sha256`, the flashable image
 - `ptz-controller.rpi-imager-manifest`, the Raspberry Pi Imager 2 list that declares `init_format` `cloudinit-rpi` and points at that image
@@ -363,6 +363,14 @@ sudo ptz-update v0.2.0
 ```
 
 `sudo ptz-update` downloads the application archive from the latest GitHub release of `sacha/ptz-control`. A tag, with or without the leading `v`, selects that release instead. The command checks the release SHA256, replaces `/opt/ptz-controller`, keeps `/etc/ptz-controller/config.yaml`, and restarts `ptz-controller.service` if it was running. A stopped service stays stopped.
+
+To install the application from the latest merge to `main`, without waiting for a full image:
+
+```bash
+sudo ptz-update merge
+```
+
+That command reads the `merge` prerelease, which `.github/workflows/archive.yml` replaces on every merge to `main`. `sudo ptz-update` with no argument still installs the latest versioned release, not the merge build. The merge archive is `ptz-controller-app-merge.tar.gz` and its `.sha256`. It is the same application archive `ptz-update` already installs; it is not a disk image.
 
 If the download, checksum, install, smoke check, or restart fails, the previous application and unit files are put back and the service is started again when it had been running. The config file is not replaced. A private repository needs `PTZ_GITHUB_TOKEN` or `GITHUB_TOKEN` in the environment. The updater does not store that token.
 

@@ -255,3 +255,69 @@ def test_release_tags_accept_v_prefix():
     updater = load_updater()
     assert updater.release_tags("v1.2.3") == ["v1.2.3"]
     assert updater.release_tags("1.2.3") == ["1.2.3", "v1.2.3"]
+    assert updater.release_tags("merge") == ["merge", "vmerge"]
+
+
+def test_merge_prerelease_is_requested(tmp_path):
+    archive = build_archive(tmp_path)
+    checksum = Path(str(archive) + ".sha256").read_bytes()
+    payload = archive.read_bytes()
+    seen: list[str] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen.append(self.path)
+            if self.path.endswith("/releases/tags/merge"):
+                body = json.dumps(
+                    {
+                        "tag_name": "merge",
+                        "prerelease": True,
+                        "assets": [
+                            {
+                                "name": archive.name,
+                                "browser_download_url": f"http://127.0.0.1:{self.server.server_port}/archive",
+                            },
+                            {
+                                "name": archive.name + ".sha256",
+                                "browser_download_url": f"http://127.0.0.1:{self.server.server_port}/sha",
+                            },
+                        ],
+                    }
+                ).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            if self.path == "/archive":
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(payload)
+                return
+            if self.path == "/sha":
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(checksum)
+                return
+            self.send_response(404)
+            self.end_headers()
+
+        def log_message(self, format, *args):
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        systemctl = tmp_path / "systemctl"
+        write_systemctl(systemctl)
+        env = base_env(tmp_path, systemctl)
+        env["PTZ_GITHUB_API"] = f"http://127.0.0.1:{server.server_port}"
+        env["PTZ_UPDATE_REPO"] = "example/ptz-control"
+        result = run_update(env, "merge")
+        assert result.returncode == 0, result.stderr
+    finally:
+        server.shutdown()
+    assert "/repos/example/ptz-control/releases/tags/merge" in seen
+    config = Path(env["PTZ_CONFIG_DIR"]) / "config.yaml"
+    assert config.read_text(encoding="utf-8") == "station:\n  id: keep-me\n"
