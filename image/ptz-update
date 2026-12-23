@@ -103,7 +103,9 @@ def release_tags(version: str) -> list[str]:
     if tag.startswith("refs/tags/"):
         tag = tag.removeprefix("refs/tags/")
     tags = [tag]
-    if tag and not tag.startswith("v"):
+    # Version tags may be requested with or without the leading v.
+    # Named tags such as merge are used as given.
+    if tag and not tag.startswith("v") and tag[0].isdigit():
         tags.append(f"v{tag}")
     return tags
 
