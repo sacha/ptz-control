@@ -47,6 +47,9 @@ def test_debug_page_saves_yaml_and_center(tmp_path):
         assert '"pan_up"' in page
         assert '"step_actions"' in page
         assert '"zoom_down"' in page
+        assert "coarse code" in page
+        assert "fine code" in page
+        assert "fine_code" in page
         ports = json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/api/serial-ports"))
         match = next(item for item in ports if item["path"] == "/dev/ttyUSB0")
         if match["available"] is False:
@@ -94,9 +97,13 @@ def test_form_save_writes_service_config(tmp_path):
         mapping = json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/api/config.json"))
         assert mapping["station"]["serial_owner"] == "pi-1"
         assert mapping["cameras"][0]["id"] == "astra"
+        assert mapping["joystick"]["pan"]["fine_code"] is None
         mapping["joystick"]["pan"]["deadzone"] = 0.12
         mapping["joystick"]["pan"]["center"] = 512
+        mapping["joystick"]["pan"]["code"] = "ABS_X"
+        mapping["joystick"]["pan"]["fine_code"] = "ABS_RX"
         mapping["joystick"]["tilt"]["code"] = 1
+        mapping["joystick"]["tilt"]["fine_code"] = "ABS_RY"
         mapping["station"]["id"] = "pi-2"
         mapping["station"]["serial_owner"] = "pi-1"
         mapping["default_camera"] = "cam2"
@@ -130,7 +137,10 @@ def test_form_save_writes_service_config(tmp_path):
         saved = load_config(path)
         assert saved.joystick.pan.deadzone == 0.12
         assert saved.joystick.pan.center == 512
+        assert saved.joystick.pan.code == 0
+        assert saved.joystick.pan.fine_code == 3
         assert saved.joystick.tilt.code == 1
+        assert saved.joystick.tilt.fine_code == 4
         assert saved.station is not None
         assert saved.station.id == "pi-2"
         assert saved.station.serial_owner == "pi-1"
@@ -247,6 +257,31 @@ def test_serial_tab_limit_persists_and_keeps_latest_commands(tmp_path):
         assert load_config(path).web.serial_limit == 10
         yaml_text = urllib.request.urlopen(f"http://127.0.0.1:{port}/api/config").read().decode()
         assert "serial_limit: 10" in yaml_text
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def test_form_keeps_named_coarse_and_fine_codes(tmp_path):
+    path = tmp_path / "config.yaml"
+    path.write_text(
+        """
+joystick:
+  name_contains: panel
+  pan: {code: ABS_X, fine_code: ABS_RX, deadzone: 0.08, expo: 0.3}
+  tilt: {code: ABS_Y, fine_code: ABS_RY, deadzone: 0.08, expo: 0.3}
+  zoom: {code: ABS_Z, fine_code: ABS_RZ, deadzone: 0.1, expo: 0.2}
+""",
+        encoding="utf-8",
+    )
+    live = LiveState(load_config(path), path)
+    httpd, port = _serve(live)
+    try:
+        mapping = json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/api/config.json"))
+        assert mapping["joystick"]["pan"]["code"] == "ABS_X"
+        assert mapping["joystick"]["pan"]["fine_code"] == "ABS_RX"
+        assert mapping["joystick"]["tilt"]["fine_code"] == "ABS_RY"
+        assert mapping["joystick"]["zoom"]["fine_code"] == "ABS_RZ"
     finally:
         httpd.shutdown()
         httpd.server_close()

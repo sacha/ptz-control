@@ -16,6 +16,7 @@ from ptz_controller.arbiter import Arbiter
 from ptz_controller.cameras import build_cameras
 from ptz_controller.companion import CompanionClient
 from ptz_controller.config import (
+    FINE_SPEED,
     AppConfig,
     ConfigError,
     fallback_config,
@@ -337,6 +338,8 @@ def _session(device, live, stick, mapper, trigger, owner, control, stop) -> None
     dispatcher = Dispatcher(config.buttons, stick, trigger)
     watched = _watch(device, config)
     raw = _raw_values(watched, {})
+    stick_set = _StickSet()
+    stick_set.sync(config, raw, watched)
     release_until = None
     last_repeat = 0.0
 
@@ -356,6 +359,7 @@ def _session(device, live, stick, mapper, trigger, owner, control, stop) -> None
             dispatcher = Dispatcher(config.buttons, stick, trigger)
             watched = _watch(device, config)
             raw = _raw_values(watched, raw)
+            stick_set.sync(config, raw, watched)
         timeout = min(0.05, 1.0 / config.joystick.repeat_hz)
         readable, _, _ = select.select([device.fd], [], [], timeout)
         if readable:
@@ -366,6 +370,7 @@ def _session(device, live, stick, mapper, trigger, owner, control, stop) -> None
             for event in events:
                 if event.type == ecodes.EV_ABS and event.code in raw:
                     raw[event.code] = event.value
+                    stick_set.observe(event.code, config)
                 elif event.type == ecodes.EV_KEY:
                     live.set_button(event.code, 0 if event.value == 0 else 1)
                     dispatcher.handle_key(event.code, event.value, time.monotonic())
@@ -381,7 +386,9 @@ def _session(device, live, stick, mapper, trigger, owner, control, stop) -> None
         dispatcher.poll(now)
         interval = 1.0 / config.joystick.repeat_hz
         values = {
-            name: _axis_value(getattr(config.joystick, name), raw, watched)
+            name: _drive_value(
+                getattr(config.joystick, name), raw, watched, stick_set.use_fine
+            )
             for name in ("pan", "tilt", "zoom")
         }
         live.set_axes(
@@ -392,13 +399,23 @@ def _session(device, live, stick, mapper, trigger, owner, control, stop) -> None
                     getattr(config.joystick, name).deadzone,
                     getattr(config.joystick, name).expo,
                 )
+                * item[3]
                 for name, item in values.items()
             },
+            fine_raw={
+                name: _code_raw(getattr(config.joystick, name).fine_code, raw, watched)
+                for name in ("pan", "tilt", "zoom")
+            },
+            fine_active=stick_set.use_fine,
         )
         if any(item[2] is not None for item in values.values()):
             emit = mapper.update(values["pan"][1], values["tilt"][1], values["zoom"][1], now)
             if emit is not None and emit.kind == "move":
-                stick.move(emit.pan, emit.tilt, emit.zoom)
+                stick.move(
+                    emit.pan * values["pan"][3],
+                    emit.tilt * values["tilt"][3],
+                    emit.zoom * values["zoom"][3],
+                )
                 release_until = None
                 last_repeat = now
             elif emit is not None and emit.kind == "stop":
@@ -424,12 +441,13 @@ def _session(device, live, stick, mapper, trigger, owner, control, stop) -> None
 def _watch(device, config: AppConfig) -> dict:
     watched = {}
     for axis in (config.joystick.pan, config.joystick.tilt, config.joystick.zoom):
-        if axis.code is None:
-            continue
-        try:
-            watched[axis.code] = device.absinfo(axis.code)
-        except OSError as exc:
-            logger.error("axis code=%s is not on %s (%s)", axis.code, device.path, exc)
+        for code in (axis.code, axis.fine_code):
+            if code is None or code in watched:
+                continue
+            try:
+                watched[code] = device.absinfo(code)
+            except OSError as exc:
+                logger.error("axis code=%s is not on %s (%s)", code, device.path, exc)
     return watched
 
 
@@ -441,12 +459,98 @@ def _raw_values(watched: dict, previous: dict[int, int]) -> dict[int, int]:
 
 
 def _axis_value(axis, raw: dict[int, int], watched: dict) -> tuple[int | None, float, int | None]:
-    if axis.code is None or axis.code not in watched:
-        return None, 0.0, axis.code
-    info = watched[axis.code]
-    value = raw[axis.code] if axis.code in raw else info.value
-    centered = normalize_axis(value, info.min, info.max, axis.invert, axis.center)
-    return value, centered, axis.code
+    return _read_code(getattr(axis, "code", None), axis, raw, watched)
+
+
+def _code_raw(code: int | None, raw: dict[int, int], watched: dict) -> int | None:
+    if code is None or code not in watched:
+        return None
+    info = watched[code]
+    return raw[code] if code in raw else info.value
+
+
+def _read_code(
+    code: int | None, axis, raw: dict[int, int], watched: dict
+) -> tuple[int | None, float, int | None]:
+    if code is None or code not in watched:
+        return None, 0.0, code
+    info = watched[code]
+    value = raw[code] if code in raw else info.value
+    invert = bool(getattr(axis, "invert", False))
+    center = getattr(axis, "center", None)
+    centered = normalize_axis(value, info.min, info.max, invert, center)
+    return value, centered, code
+
+
+def _drive_value(
+    axis, raw: dict[int, int], watched: dict, use_fine: bool
+) -> tuple[int | None, float, int | None, float]:
+    fine_code = getattr(axis, "fine_code", None)
+    if use_fine and fine_code is not None:
+        value, centered, code = _read_code(fine_code, axis, raw, watched)
+        return value, centered, code, FINE_SPEED
+    value, centered, code = _read_code(getattr(axis, "code", None), axis, raw, watched)
+    return value, centered, code, 1.0
+
+
+class _StickSet:
+    """Track whether the stick is reporting the coarse set or the fine set.
+
+    The right stick button has no evdev code. It only switches the panel between
+    ABS_X/ABS_Y/ABS_Z and ABS_RX/ABS_RY/ABS_RZ. Either set may be mapped to
+    coarse or fine. The last absolute event on a mapped code selects the set.
+    """
+
+    def __init__(self) -> None:
+        self.use_fine = False
+
+    def observe(self, code: int, config: AppConfig) -> None:
+        coarse, fine = _mapped_sets(config)
+        if code in fine and code not in coarse:
+            self.use_fine = True
+        elif code in coarse:
+            self.use_fine = False
+
+    def sync(self, config: AppConfig, raw: dict[int, int], watched: dict) -> None:
+        coarse, fine = _mapped_sets(config)
+        if not fine:
+            self.use_fine = False
+            return
+        if not coarse:
+            self.use_fine = True
+            return
+        fine_moved = _set_outside_deadzone(config, raw, watched, fine=True)
+        coarse_moved = _set_outside_deadzone(config, raw, watched, fine=False)
+        if fine_moved and not coarse_moved:
+            self.use_fine = True
+        elif coarse_moved and not fine_moved:
+            self.use_fine = False
+
+
+def _mapped_sets(config: AppConfig) -> tuple[set[int], set[int]]:
+    coarse: set[int] = set()
+    fine: set[int] = set()
+    for name in ("pan", "tilt", "zoom"):
+        axis = getattr(config.joystick, name)
+        if axis.code is not None:
+            coarse.add(axis.code)
+        if axis.fine_code is not None:
+            fine.add(axis.fine_code)
+    return coarse, fine
+
+
+def _set_outside_deadzone(
+    config: AppConfig, raw: dict[int, int], watched: dict, *, fine: bool
+) -> bool:
+    for name in ("pan", "tilt", "zoom"):
+        axis = getattr(config.joystick, name)
+        code = axis.fine_code if fine else axis.code
+        _value, centered, present = _read_code(code, axis, raw, watched)
+        if present is None:
+            continue
+        if shape_axis(centered, axis.deadzone, axis.expo) != 0.0:
+            return True
+    return False
 
 
 def _mapper(config: AppConfig) -> SpeedMapper:

@@ -32,6 +32,8 @@ class LiveState:
         self.started_web = (config.web.enabled, config.web.host, config.web.port)
         self.owns_serial = owns_serial(config)
         self.raw = {"pan": None, "tilt": None, "zoom": None}
+        self.fine_raw = {"pan": None, "tilt": None, "zoom": None}
+        self.fine_active = False
         self.calibrated = {"pan": 0.0, "tilt": 0.0, "zoom": 0.0}
         self.button_values: dict[int, int] = {}
         self.selected_camera = initial_camera(config)
@@ -51,10 +53,19 @@ class LiveState:
             return "local"
         return config.station.id
 
-    def set_axes(self, raw: dict, calibrated: dict) -> None:
+    def set_axes(
+        self,
+        raw: dict,
+        calibrated: dict,
+        fine_raw: dict | None = None,
+        fine_active: bool = False,
+    ) -> None:
         with self._lock:
             self.raw = dict(raw)
             self.calibrated = dict(calibrated)
+            if fine_raw is not None:
+                self.fine_raw = dict(fine_raw)
+            self.fine_active = fine_active
 
     def set_button(self, code: int, value: int) -> None:
         with self._lock:
@@ -112,10 +123,13 @@ class LiveState:
                 axis = getattr(config.joystick, name)
                 axes[name] = {
                     "code": axis.code,
+                    "fine_code": axis.fine_code,
                     "raw": self.raw.get(name),
+                    "fine_raw": self.fine_raw.get(name),
                     "calibrated": self.calibrated.get(name, 0.0),
                     "center": axis.center,
                     "deadzone": axis.deadzone,
+                    "fine": self.fine_active and axis.fine_code is not None,
                 }
             return {
                 "station_id": "local" if station is None else station.id,

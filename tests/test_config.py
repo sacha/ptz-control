@@ -12,6 +12,9 @@ def test_example_config_loads_with_axes_unset():
     assert config.joystick.pan.code is None
     assert config.joystick.tilt.code is None
     assert config.joystick.zoom.code is None
+    assert config.joystick.pan.fine_code is None
+    assert config.joystick.tilt.fine_code is None
+    assert config.joystick.zoom.fine_code is None
     assert config.joystick.pan.center is None
     assert config.joystick.name_contains == "Side Panel"
     assert [camera.id for camera in config.cameras] == ["astra", "cam2"]
@@ -384,6 +387,99 @@ web:
         encoding="utf-8",
     )
     with pytest.raises(ConfigError, match="serial_limit"):
+        load_config(path)
+
+
+def test_single_axis_config_still_loads_without_fine_code(tmp_path):
+    path = tmp_path / "config.yaml"
+    path.write_text(
+        """
+joystick:
+  name_contains: panel
+  pan: {code: 0, invert: false, deadzone: 0.1, expo: 0}
+  tilt: {code: 1, invert: false, deadzone: 0.1, expo: 0}
+  zoom: {code: 2, invert: false, deadzone: 0.1, expo: 0}
+""",
+        encoding="utf-8",
+    )
+    config = load_config(path)
+    assert config.joystick.pan.code == 0
+    assert config.joystick.pan.fine_code is None
+    assert config.joystick.tilt.code == 1
+    assert config.joystick.zoom.code == 2
+
+
+def test_coarse_and_fine_codes_load_from_integers_and_names(tmp_path):
+    path = tmp_path / "config.yaml"
+    path.write_text(
+        """
+joystick:
+  name_contains: panel
+  pan: {code: ABS_X, fine_code: ABS_RX, deadzone: 0, expo: 0}
+  tilt: {code: ABS_Y, fine_code: ABS_RY, deadzone: 0, expo: 0}
+  zoom: {code: 2, fine_code: 5, deadzone: 0, expo: 0}
+""",
+        encoding="utf-8",
+    )
+    config = load_config(path)
+    assert config.joystick.pan.code == 0
+    assert config.joystick.pan.fine_code == 3
+    assert config.joystick.tilt.code == 1
+    assert config.joystick.tilt.fine_code == 4
+    assert config.joystick.zoom.code == 2
+    assert config.joystick.zoom.fine_code == 5
+
+
+def test_red_set_can_be_coarse_and_blue_set_can_be_fine(tmp_path):
+    path = tmp_path / "config.yaml"
+    path.write_text(
+        """
+joystick:
+  name_contains: panel
+  pan: {code: ABS_RX, fine_code: ABS_X, deadzone: 0, expo: 0}
+  tilt: {code: ABS_RY, fine_code: ABS_Y, deadzone: 0, expo: 0}
+  zoom: {code: ABS_RZ, fine_code: ABS_Z, deadzone: 0, expo: 0}
+""",
+        encoding="utf-8",
+    )
+    config = load_config(path)
+    assert config.joystick.pan.code == 3
+    assert config.joystick.pan.fine_code == 0
+    assert config.joystick.tilt.code == 4
+    assert config.joystick.tilt.fine_code == 1
+    assert config.joystick.zoom.code == 5
+    assert config.joystick.zoom.fine_code == 2
+
+
+def test_coarse_and_fine_cannot_share_a_code(tmp_path):
+    path = tmp_path / "config.yaml"
+    path.write_text(
+        """
+joystick:
+  name_contains: panel
+  pan: {code: 0, fine_code: 0, deadzone: 0, expo: 0}
+  tilt: {code: null, deadzone: 0, expo: 0}
+  zoom: {code: null, deadzone: 0, expo: 0}
+""",
+        encoding="utf-8",
+    )
+    with pytest.raises(ConfigError, match="fine_code"):
+        load_config(path)
+
+
+def test_axis_codes_cannot_be_reused_across_axes(tmp_path):
+    path = tmp_path / "config.yaml"
+    path.write_text(
+        """
+joystick:
+  name_contains: panel
+  pan: {code: 0, fine_code: 3, deadzone: 0, expo: 0}
+  tilt: {code: 1, fine_code: 3, deadzone: 0, expo: 0}
+  zoom: {code: 2, fine_code: 5, deadzone: 0, expo: 0}
+""",
+        encoding="utf-8",
+    )
+    with pytest.raises(ConfigError, match="reuses evdev code"):
         load_config(path)
 
 

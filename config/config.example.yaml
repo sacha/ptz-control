@@ -7,15 +7,19 @@
 #
 # On the Pi:
 #   ptz-controller --dump-devices
-# Deflect one axis at a time. Put the code that changes into pan/tilt/zoom.
+# Deflect one axis at a time. Put the coarse code in pan/tilt/zoom `code` and
+# the fine code in `fine_code`. Fine motion is slower than coarse.
 # Press one button at a time and put that code on a binding below.
 #
 # What the panel actually has (Logitech G Farm Simulator Side Panel page, and a
 # 2020 hands-on note at
 # https://forum.keyboardmaestro.com/t/logitech-heavy-equipment-side-panel-the-ultimate-customized-usb-input-device/18668):
 #   - one loader stick with three axes: horizontal, vertical, and twist
-#   - a mode switch on the stick. In the game this swaps what the axes do.
-#     It is a button (plus a hardware mute toggle). It is not three more axes.
+#   - a right button on the stick. It has no evdev code of its own. It only
+#     toggles the stick between two axis sets:
+#       blue indicator: ABS_X, ABS_Y, ABS_Z
+#       red indicator:  ABS_RX, ABS_RY, ABS_RZ
+#     Either set can be assigned to coarse or fine.
 #   - 25+ momentary buttons. Four switch-shaped keys are still momentary buttons.
 #   - a detent dial at the lower left that sends a button per click, per
 #     direction. It is not an analog focus rocker. Do not map a focus axis.
@@ -31,7 +35,10 @@ joystick:
   # How often to resend pan/tilt/zoom while the stick is held, and a latched iris/focus.
   repeat_hz: 10
   pan:
+    # Coarse axis. A file that only sets `code` still loads.
     code: null
+    # Fine axis. Same deflection as coarse moves the camera more slowly.
+    fine_code: null
     invert: false
     # Raw evdev value that means stopped. null uses the midpoint of the
     # kernel min and max. The debug page can write the resting raw value here.
@@ -40,12 +47,14 @@ joystick:
     expo: 0.3
   tilt:
     code: null
+    fine_code: null
     invert: false
     center: null
     deadzone: 0.08
     expo: 0.3
   zoom:
     code: null
+    fine_code: null
     invert: false
     center: null
     deadzone: 0.10
