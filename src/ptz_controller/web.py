@@ -63,6 +63,11 @@ PAGE = """<!DOCTYPE html>
   nav button.tab.active { font-weight: 700; border-bottom: 2px solid #333; }
   .mono { font-family: ui-monospace, monospace; font-size: 0.85rem; }
   .control-label { color: #333; margin-left: 0.35rem; }
+  .binding-toolbar { display: flex; align-items: center; gap: 0.4rem; margin: 0 0 0.35rem; }
+  .drag-handle { cursor: grab; min-width: 2.2rem; padding: 0.15rem 0.45rem;
+    user-select: none; touch-action: none; }
+  .card.dragging { opacity: 0.55; }
+  .card.drag-over { border-color: #333; }
 </style>
 </head>
 <body>
@@ -147,6 +152,7 @@ let config = null;
 let serialPorts = [];
 let joysticks = [];
 let joystickPanel = false;
+let draggedBinding = null;
 function cell(text) {
   const td = document.createElement("td");
   td.textContent = text == null ? "" : String(text);
@@ -691,6 +697,75 @@ function actionCard(name, action) {
   card.append(remove);
   return card;
 }
+function buttonCards() {
+  return Array.from(document.querySelectorAll("[data-button]"));
+}
+function reindexButtonCards() {
+  buttonCards().forEach((card, index) => {
+    card.dataset.button = String(index);
+  });
+}
+function clearBindingDragMarks() {
+  for (const card of buttonCards()) {
+    card.classList.remove("dragging", "drag-over");
+  }
+}
+function placeDraggedBinding(over, clientY) {
+  if (!draggedBinding || !over || over === draggedBinding) return;
+  const rect = over.getBoundingClientRect();
+  const before = clientY < rect.top + rect.height / 2;
+  over.parentElement.insertBefore(draggedBinding, before ? over : over.nextSibling);
+  reindexButtonCards();
+}
+function bindingDropTarget(clientX, clientY) {
+  const over = document.elementFromPoint(clientX, clientY);
+  return over ? over.closest("[data-button]") : null;
+}
+function markBindingDropTarget(target) {
+  for (const card of buttonCards()) {
+    card.classList.toggle("drag-over", card === target && card !== draggedBinding);
+  }
+}
+function finishBindingDrag(clientX, clientY) {
+  const target = bindingDropTarget(clientX, clientY);
+  if (target) {
+    placeDraggedBinding(target, clientY);
+  } else if (draggedBinding) {
+    const box = draggedBinding.closest("fieldset");
+    const over = document.elementFromPoint(clientX, clientY);
+    const addButtonEl = box && box.querySelector("[data-add-binding]");
+    if (box && addButtonEl && over && box.contains(over)) {
+      box.insertBefore(draggedBinding, addButtonEl);
+    }
+  }
+  clearBindingDragMarks();
+  draggedBinding = null;
+  reindexButtonCards();
+}
+function wireBindingDrag(card, handle) {
+  handle.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    draggedBinding = card;
+    card.classList.add("dragging");
+    handle.setPointerCapture(event.pointerId);
+    const onMove = (moveEvent) => {
+      markBindingDropTarget(bindingDropTarget(moveEvent.clientX, moveEvent.clientY));
+    };
+    const onUp = (upEvent) => {
+      handle.removeEventListener("pointermove", onMove);
+      handle.removeEventListener("pointerup", onUp);
+      handle.removeEventListener("pointercancel", onUp);
+      if (handle.hasPointerCapture(event.pointerId)) {
+        handle.releasePointerCapture(event.pointerId);
+      }
+      finishBindingDrag(upEvent.clientX, upEvent.clientY);
+    };
+    handle.addEventListener("pointermove", onMove);
+    handle.addEventListener("pointerup", onUp);
+    handle.addEventListener("pointercancel", onUp);
+  });
+}
 function buttonCard(binding, index) {
   const card = document.createElement("div");
   card.className = "card";
@@ -719,7 +794,29 @@ function buttonCard(binding, index) {
   const step = numberInput(binding.step, {dataset: {field: "step"}});
   const codeField = field("code", code);
   codeField.append(codeHint);
+  const toolbar = document.createElement("div");
+  toolbar.className = "binding-toolbar";
+  const handle = document.createElement("button");
+  handle.type = "button";
+  handle.className = "drag-handle";
+  handle.textContent = "Drag";
+  handle.title = "Drag to reorder this binding";
+  handle.setAttribute("aria-label", "Drag to reorder this binding");
+  const remove = document.createElement("button");
+  remove.type = "button";
+  remove.textContent = "Delete";
+  remove.setAttribute("aria-label", "Delete this binding");
+  remove.addEventListener("click", () => {
+    const next = collectForm();
+    const current = buttonCards().indexOf(card);
+    if (current >= 0) next.buttons.splice(current, 1);
+    config = next;
+    renderForm();
+  });
+  toolbar.append(handle, remove);
+  wireBindingDrag(card, handle);
   card.append(
+    toolbar,
     field("name", name),
     codeField,
     field("edge", edge),
@@ -749,16 +846,6 @@ function buttonCard(binding, index) {
   kindSelect.addEventListener("change", sync);
   ptzTarget.addEventListener("change", sync);
   sync();
-  const remove = document.createElement("button");
-  remove.type = "button";
-  remove.textContent = "Remove binding";
-  remove.addEventListener("click", () => {
-    const next = collectForm();
-    next.buttons.splice(index, 1);
-    config = next;
-    renderForm();
-  });
-  card.append(remove);
   return card;
 }
 function renderForm() {
@@ -990,11 +1077,17 @@ function renderForm() {
 
   const buttonsBox = document.createElement("fieldset");
   buttonsBox.innerHTML = "<legend>Button bindings</legend>";
+  const buttonsNote = document.createElement("p");
+  buttonsNote.className = "note";
+  buttonsNote.textContent = "Drag a binding up or down to change this list. "
+    + "The order is only for reading the form. Button behavior follows each code.";
+  buttonsBox.append(buttonsNote);
   (config.buttons || []).forEach((binding, index) => {
     buttonsBox.append(buttonCard(binding, index));
   });
   const addButton = document.createElement("button");
   addButton.type = "button";
+  addButton.dataset.addBinding = "1";
   addButton.textContent = "Add binding";
   addButton.addEventListener("click", () => {
     const next = collectForm();

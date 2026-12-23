@@ -379,3 +379,74 @@ buttons:
         httpd.shutdown()
         httpd.server_close()
 
+
+def test_form_page_includes_binding_reorder_and_delete(tmp_path):
+    path = tmp_path / "config.yaml"
+    path.write_text(EXAMPLE.read_text(encoding="utf-8"), encoding="utf-8")
+    live = LiveState(load_config(path), path)
+    httpd, port = _serve(live)
+    try:
+        page = urllib.request.urlopen(f"http://127.0.0.1:{port}/").read().decode()
+        assert "Drag to reorder this binding" in page
+        assert "Delete this binding" in page
+        assert "placeDraggedBinding" in page
+        assert "wireBindingDrag" in page
+        assert "The order is only for reading the form" in page
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def test_form_save_persists_reordered_and_deleted_bindings(tmp_path):
+    path = tmp_path / "config.yaml"
+    path.write_text(EXAMPLE.read_text(encoding="utf-8"), encoding="utf-8")
+    live = LiveState(load_config(path), path)
+    httpd, port = _serve(live)
+    try:
+        mapping = json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/api/config.json"))
+        original_names = [item["name"] for item in mapping["buttons"]]
+        assert original_names[0] == "camera-astra"
+        assert "camera-2" in original_names
+        reordered = list(mapping["buttons"])
+        moved = reordered.pop(0)
+        reordered.append(moved)
+        mapping["buttons"] = reordered
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{port}/api/config.json",
+            data=json.dumps(mapping).encode(),
+            method="PUT",
+            headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(request) as response:
+            assert response.status == 204
+        saved = load_config(path)
+        saved_names = [binding.name for binding in saved.buttons]
+        assert saved_names[0] == original_names[1]
+        assert saved_names[-1] == "camera-astra"
+        assert live.get_config().buttons[-1].name == "camera-astra"
+        reloaded = json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/api/config.json"))
+        assert [item["name"] for item in reloaded["buttons"]] == saved_names
+        yaml_text = path.read_text(encoding="utf-8")
+        assert yaml_text.index("name: camera-2") < yaml_text.index("name: camera-astra")
+
+        remaining = [item for item in reloaded["buttons"] if item["name"] != "camera-2"]
+        reloaded["buttons"] = remaining
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{port}/api/config.json",
+            data=json.dumps(reloaded).encode(),
+            method="PUT",
+            headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(request) as response:
+            assert response.status == 204
+        after_delete = load_config(path)
+        assert all(binding.name != "camera-2" for binding in after_delete.buttons)
+        assert after_delete.buttons[-1].name == "camera-astra"
+        assert live.get_config().buttons[-1].name == "camera-astra"
+        deleted = json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/api/config.json"))
+        assert all(item["name"] != "camera-2" for item in deleted["buttons"])
+        assert "name: camera-2" not in path.read_text(encoding="utf-8")
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
