@@ -5,6 +5,8 @@ from ptz_controller.panel_controls import (
     is_farm_sim_side_panel,
     load_panel_mapping,
     panel_code_labels,
+    panel_form_controls,
+    panel_gui_payload,
 )
 
 PANEL = "Mad Catz Saitek Side Panel Control Deck"
@@ -39,6 +41,22 @@ def test_mapping_file_lists_named_controls():
     assert labels["ABS_RY"] == "Stick ABS_RY (red indicator)"
     assert mapping["right_button"]["code"] is None
     assert "There is only one scroll wheel." in mapping["notes"]
+
+
+def test_form_controls_use_mapping_names():
+    controls = panel_form_controls()
+    axes = {item["value"]: item for item in controls["axes"]}
+    buttons = {item["value"]: item for item in controls["buttons"]}
+    assert axes["ABS_X"]["label"] == "Stick ABS_X (blue indicator)"
+    assert axes["ABS_X"]["code"] == 0
+    assert axes["ABS_RY"]["label"] == "Stick ABS_RY (red indicator)"
+    assert buttons["304"]["label"] == "Button 1"
+    assert buttons["712"]["label"] == "Scroll wheel Click"
+    assert buttons["715"]["label"] == "Red button on the stick"
+    assert "288" not in buttons
+    payload = panel_gui_payload()
+    assert payload["axes"] == controls["axes"]
+    assert payload["buttons"] == controls["buttons"]
 
 
 def test_panel_match_uses_name_or_usb_id_not_path():
