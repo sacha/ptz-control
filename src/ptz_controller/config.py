@@ -29,6 +29,10 @@ class ConfigError(Exception):
     pass
 
 
+# Fine stick motion is half of coarse at the same deflection.
+FINE_SPEED = 0.5
+
+
 @dataclass(frozen=True)
 class AxisConfig:
     code: int | None
@@ -36,6 +40,7 @@ class AxisConfig:
     deadzone: float
     expo: float
     center: int | None = None
+    fine_code: int | None = None
 
 
 @dataclass(frozen=True)
@@ -277,6 +282,14 @@ def form_config_mapping(text: str) -> dict:
         camera.pop("baud", None)
         cameras.append(camera)
     mapping["cameras"] = cameras
+    joystick = dict(mapping.get("joystick") or {})
+    for name in ("pan", "tilt", "zoom"):
+        axis = dict(joystick.get(name) or {})
+        loaded = getattr(config.joystick, name)
+        axis.setdefault("code", loaded.code)
+        axis.setdefault("fine_code", loaded.fine_code)
+        joystick[name] = axis
+    mapping["joystick"] = joystick
     web = dict(mapping.get("web") or {})
     web.setdefault("enabled", config.web.enabled)
     web.setdefault("host", config.web.host)
@@ -321,7 +334,7 @@ def _joystick(raw: object) -> JoystickConfig:
     repeat = data.get("repeat_hz", 10)
     if isinstance(repeat, bool) or not isinstance(repeat, (int, float)) or repeat <= 0:
         raise ConfigError("joystick.repeat_hz must be a positive number")
-    return JoystickConfig(
+    joystick = JoystickConfig(
         name_contains=str(data.get("name_contains") or ""),
         path=_optional_str(data.get("path"), "joystick.path"),
         repeat_hz=float(repeat),
@@ -329,11 +342,27 @@ def _joystick(raw: object) -> JoystickConfig:
         tilt=_axis(data.get("tilt"), "joystick.tilt"),
         zoom=_axis(data.get("zoom"), "joystick.zoom"),
     )
+    _reject_duplicate_axis_codes(joystick)
+    return joystick
+
+
+def _reject_duplicate_axis_codes(joystick: JoystickConfig) -> None:
+    seen: dict[int, str] = {}
+    for name in ("pan", "tilt", "zoom"):
+        axis = getattr(joystick, name)
+        for field, code in (("code", axis.code), ("fine_code", axis.fine_code)):
+            if code is None:
+                continue
+            where = f"joystick.{name}.{field}"
+            other = seen.get(code)
+            if other is not None:
+                raise ConfigError(f"{where} reuses evdev code {code} already used by {other}")
+            seen[code] = where
 
 
 def _axis(raw: object, where: str) -> AxisConfig:
     data = _mapping(raw, where)
-    _reject_unknown(data, {"code", "invert", "deadzone", "expo", "center"}, where)
+    _reject_unknown(data, {"code", "fine_code", "invert", "deadzone", "expo", "center"}, where)
     deadzone = data.get("deadzone", 0.08)
     expo = data.get("expo", 0.3)
     if isinstance(deadzone, bool) or not isinstance(deadzone, (int, float)):
@@ -350,12 +379,17 @@ def _axis(raw: object, where: str) -> AxisConfig:
     center = data.get("center")
     if center is not None:
         center = _int(center, f"{where}.center")
+    code = _code(data.get("code"), where)
+    fine_code = _code(data.get("fine_code"), where, field="fine_code")
+    if code is not None and fine_code is not None and code == fine_code:
+        raise ConfigError(f"{where}.fine_code must differ from {where}.code")
     return AxisConfig(
-        code=_code(data.get("code"), where),
+        code=code,
         invert=invert,
         deadzone=float(deadzone),
         expo=float(expo),
         center=center,
+        fine_code=fine_code,
     )
 
 
@@ -827,30 +861,30 @@ def _check_ptz_binding(
         raise ConfigError(f"{where} {target} does not take preset")
 
 
-def _code(value: object, where: str) -> int | None:
+def _code(value: object, where: str, field: str = "code") -> int | None:
     if value is None:
         return None
     if isinstance(value, bool):
-        raise ConfigError(f"{where}.code must be an integer, an evdev name, or null")
+        raise ConfigError(f"{where}.{field} must be an integer, an evdev name, or null")
     if isinstance(value, int):
         if value < 0:
-            raise ConfigError(f"{where}.code must be >= 0")
+            raise ConfigError(f"{where}.{field} must be >= 0")
         return value
     if isinstance(value, str):
-        return _evdev_name(value, where)
-    raise ConfigError(f"{where}.code must be an integer, an evdev name, or null")
+        return _evdev_name(value, where, field)
+    raise ConfigError(f"{where}.{field} must be an integer, an evdev name, or null")
 
 
-def _evdev_name(name: str, where: str) -> int:
+def _evdev_name(name: str, where: str, field: str = "code") -> int:
     try:
         import evdev.ecodes as ecodes
     except ImportError as exc:
-        raise ConfigError(f"{where}.code name {name!r} needs the evdev package") from exc
+        raise ConfigError(f"{where}.{field} name {name!r} needs the evdev package") from exc
     if not hasattr(ecodes, name):
-        raise ConfigError(f"{where}.code unknown evdev name {name!r}")
+        raise ConfigError(f"{where}.{field} unknown evdev name {name!r}")
     value = getattr(ecodes, name)
     if isinstance(value, bool) or not isinstance(value, int):
-        raise ConfigError(f"{where}.code {name!r} is not a single evdev code")
+        raise ConfigError(f"{where}.{field} {name!r} is not a single evdev code")
     return value
 
 

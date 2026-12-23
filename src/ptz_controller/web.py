@@ -80,7 +80,8 @@ Restart the service to apply them. The file is already saved.</p>
 <p class="note">Live stick and button values from this Pi.
 The table updates while you move the controller.</p>
 <table>
-  <thead><tr><th>Axis</th><th>Raw</th><th>Calibrated</th><th>Center</th><th></th></tr></thead>
+  <thead><tr><th>Axis</th><th>Set</th><th>Raw</th><th>Fine raw</th>
+    <th>Calibrated</th><th>Center</th><th></th></tr></thead>
   <tbody id="axes"></tbody>
 </table>
 <h2>Buttons</h2>
@@ -330,7 +331,9 @@ function render() {
     const row = document.createElement("tr");
     row.append(
       cell(name),
+      cell(axis.fine ? "fine" : "coarse"),
       cell(axis.raw),
+      cell(axis.fine_raw),
       cell(Number(axis.calibrated).toFixed(3)),
       cell(axis.center)
     );
@@ -424,13 +427,15 @@ function axisFields(name, axis) {
   legend.textContent = name;
   box.append(legend);
   const code = textInput(axis.code, {dataset: {field: "code"}});
+  const fineCode = textInput(axis.fine_code, {dataset: {field: "fine_code"}});
   const invert = checkbox(axis.invert);
   invert.dataset.field = "invert";
   const center = numberInput(axis.center, {dataset: {field: "center"}});
   const deadzone = numberInput(axis.deadzone, {dataset: {field: "deadzone"}, step: "0.01"});
   const expo = numberInput(axis.expo, {dataset: {field: "expo"}, step: "0.01"});
   box.append(
-    field("code", code),
+    field("coarse code", code),
+    field("fine code", fineCode),
     field("invert", invert),
     field("center", center),
     field("deadzone", deadzone),
@@ -650,6 +655,13 @@ function renderForm() {
     field("path", path),
     field("repeat Hz", repeat)
   );
+  const axisNote = document.createElement("p");
+  axisNote.className = "note";
+  axisNote.textContent = "Each of pan, tilt, and zoom has a coarse code and a fine code. "
+    + "Fine moves more slowly. The right stick button has no code of its own; "
+    + "it only toggles the stick between ABS_X/ABS_Y/ABS_Z (blue) and "
+    + "ABS_RX/ABS_RY/ABS_RZ (red). Either set can be coarse or fine.";
+  joy.append(axisNote);
   for (const name of ["pan", "tilt", "zoom"]) {
     joy.append(axisFields(name, joystick[name] || {}));
   }
@@ -839,11 +851,12 @@ function renderForm() {
 }
 function collectAxis(box) {
   const code = parseCode(box.querySelector('[data-field="code"]').value);
+  const fineCode = parseCode(box.querySelector('[data-field="fine_code"]').value);
   const invert = box.querySelector('[data-field="invert"]').checked;
   const center = parseOptionalNumber(box.querySelector('[data-field="center"]').value);
   const deadzone = parseRequiredNumber(box.querySelector('[data-field="deadzone"]').value, 0.08);
   const expo = parseRequiredNumber(box.querySelector('[data-field="expo"]').value, 0.3);
-  const axis = {code, invert, deadzone, expo};
+  const axis = {code, fine_code: fineCode, invert, deadzone, expo};
   if (center != null) axis.center = center;
   else axis.center = null;
   return axis;
