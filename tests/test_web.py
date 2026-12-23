@@ -6,6 +6,7 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 from ptz_controller.config import load_config, loads_config_mapping
+from ptz_controller.joystick import joystick_choices
 from ptz_controller.runtime import LiveState
 from ptz_controller.serial_port import serial_port_choices
 from ptz_controller.web import _handler
@@ -50,6 +51,16 @@ def test_debug_page_saves_yaml_and_center(tmp_path):
         assert "coarse code" in page
         assert "fine code" in page
         assert "fine_code" in page
+        assert "Match by name" in page
+        assert "/api/joysticks" in page
+        assert "Scroll wheel Click" in page
+        assert "Red button on the stick" in page
+        joysticks = json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/api/joysticks"))
+        assert "choices" in joysticks
+        assert joysticks["panel"] is True
+        state = json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/api/state"))
+        assert state["joystick"]["panel"] is True
+        assert state["joystick"]["labels"]["304"] == "Button 1"
         ports = json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/api/serial-ports"))
         match = next(item for item in ports if item["path"] == "/dev/ttyUSB0")
         if match["available"] is False:
@@ -292,3 +303,79 @@ def test_unplugged_configured_serial_port_stays_listed():
     missing = next(item for item in choices if item["path"] == "/dev/serial/by-id/missing-adapter")
     assert missing["available"] is False
     assert "unavailable" in str(missing["label"])
+
+
+def test_unplugged_configured_joystick_stays_in_form_choices_and_config(tmp_path):
+    path = tmp_path / "config.yaml"
+    missing = "/dev/input/by-id/usb-unplugged-panel-event-joystick"
+    text = EXAMPLE.read_text(encoding="utf-8").replace("  path: null\n", f"  path: {missing}\n", 1)
+    path.write_text(text, encoding="utf-8")
+    live = LiveState(load_config(path), path)
+    httpd, port = _serve(live)
+    try:
+        payload = json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/api/joysticks"))
+        match = next(item for item in payload["choices"] if item["path"] == missing)
+        assert match["available"] is False
+        assert "unavailable" in match["label"]
+        mapping = json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/api/config.json"))
+        assert mapping["joystick"]["path"] == missing
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{port}/api/config.json",
+            data=json.dumps(mapping).encode(),
+            method="PUT",
+            headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(request) as response:
+            assert response.status == 204
+        saved = load_config(path)
+        assert saved.joystick.path == missing
+        listed = joystick_choices(missing)
+        kept = next(item for item in listed if item["path"] == missing)
+        assert kept["available"] is False
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def test_typed_event_path_alone_does_not_enable_panel_labels(tmp_path):
+    path = tmp_path / "config.yaml"
+    path.write_text(
+        """
+joystick:
+  name_contains: ""
+  path: /dev/input/event4
+  pan: {code: 0, fine_code: 3, deadzone: 0.08, expo: 0.3}
+  tilt: {code: 1, fine_code: 4, deadzone: 0.08, expo: 0.3}
+  zoom: {code: 2, fine_code: 5, deadzone: 0.1, expo: 0.2}
+cameras: []
+buttons:
+  - {name: one, code: 304, edge: press, action: ptz:home}
+""",
+        encoding="utf-8",
+    )
+    live = LiveState(load_config(path), path)
+    httpd, port = _serve(live)
+    try:
+        payload = json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/api/joysticks"))
+        assert payload["panel"] is False
+        state = json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/api/state"))
+        assert state["joystick"]["panel"] is False
+        assert state["joystick"]["labels"] == {}
+        mapping = json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/api/config.json"))
+        mapping["joystick"]["name_contains"] = "Side Panel"
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{port}/api/config.json",
+            data=json.dumps(mapping).encode(),
+            method="PUT",
+            headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(request) as response:
+            assert response.status == 204
+        labeled = json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/api/joysticks"))
+        assert labeled["panel"] is True
+        match = next(item for item in payload["choices"] if item["path"] == "/dev/input/event4")
+        assert match["available"] is False
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
