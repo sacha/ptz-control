@@ -1,0 +1,96 @@
+name: Archive
+
+# Application archive for the current main commit. Full Raspberry Pi images
+# stay on version tags. The archive is published as the merge prerelease so
+# ptz-update can install it without waiting for an image build.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: archive-main
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install build headers for evdev
+        run: sudo apt-get update && sudo apt-get install -y gcc libc6-dev
+      - name: Install package
+        run: python -m pip install -e ".[dev]"
+      - name: Lint
+        run: ruff check src tests
+      - name: Unit tests
+        run: pytest
+
+  archive:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build application archive
+        env:
+          VERSION: merge-${{ github.sha }}
+        run: bash image/build-archive.sh
+      - name: Stage stable release asset names
+        run: |
+          set -euo pipefail
+          archives=(dist/ptz-controller-app-merge-*.tar.gz)
+          if [[ ${#archives[@]} -ne 1 || ! -f "${archives[0]}" ]]; then
+            echo "expected one merge archive" >&2
+            exit 1
+          fi
+          cp "${archives[0]}" dist/ptz-controller-app-merge.tar.gz
+          (
+            cd dist
+            sha256sum ptz-controller-app-merge.tar.gz > ptz-controller-app-merge.tar.gz.sha256
+          )
+      - name: Upload archive
+        uses: actions/upload-artifact@v7
+        with:
+          name: ptz-controller-app-merge
+          path: |
+            dist/ptz-controller-app-merge.tar.gz
+            dist/ptz-controller-app-merge.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    if: github.ref == 'refs/heads/main'
+    needs: archive
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Download application archive
+        uses: actions/download-artifact@v8
+        with:
+          name: ptz-controller-app-merge
+          path: dist
+      - name: Publish merge prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tag=merge
+          notes="Development application archive from main (${GITHUB_SHA}). This is not a flashable image. On a Pi: sudo ptz-update merge"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -f "$tag" "$GITHUB_SHA"
+          git push origin "refs/tags/${tag}" --force
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release edit "$tag" --title "$tag" --notes "$notes" --prerelease
+            gh release upload "$tag" dist/ptz-controller-app-merge.tar.gz dist/ptz-controller-app-merge.tar.gz.sha256 --clobber
+          else
+            gh release create "$tag" dist/ptz-controller-app-merge.tar.gz dist/ptz-controller-app-merge.tar.gz.sha256 \
+              --prerelease --title "$tag" --notes "$notes" --target "$GITHUB_SHA"
+          fi

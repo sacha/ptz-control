@@ -1,20 +1,20 @@
 name: Image
 
 # Flashable image and application archive. Pull requests run CI (lint and unit
-# tests) and do not build either artifact.
+# tests) and do not build either artifact. A published GitHub release is not a
+# trigger: creating or publishing a v* release pushes the tag, and that tag
+# push is the one build. Listening for both events built v0.2.0 twice.
 on:
   workflow_dispatch:
   push:
     tags:
       - "v*"
-  release:
-    types: [published]
 
 permissions:
   contents: write
 
 concurrency:
-  group: image-${{ github.event.release.tag_name || github.ref }}
+  group: image-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -41,7 +41,7 @@ jobs:
       - uses: actions/checkout@v7
       - name: Build application archive
         env:
-          VERSION: ${{ github.event.release.tag_name || (github.ref_type == 'tag' && github.ref_name) || '' }}
+          VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
         run: bash image/build-archive.sh
       - name: Upload archive
         uses: actions/upload-artifact@v7
@@ -67,7 +67,7 @@ jobs:
         run: sudo bash image/build-image.sh
       - name: Write Imager manifest
         env:
-          RELEASE_TAG: ${{ github.event.release.tag_name || (github.ref_type == 'tag' && github.ref_name) || '' }}
+          RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
         run: |
           set -euo pipefail
           extra=()
@@ -91,7 +91,7 @@ jobs:
           compression-level: 0
 
   publish:
-    if: github.event_name == 'release' || startsWith(github.ref, 'refs/tags/')
+    if: startsWith(github.ref, 'refs/tags/')
     needs: [archive, image]
     runs-on: ubuntu-latest
     steps:
@@ -111,7 +111,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          tag="${{ github.event.release.tag_name || github.ref_name }}"
+          tag="${{ github.ref_name }}"
           notes="Raspberry Pi OS Lite (64-bit) image, Imager manifest, and application archive for ptz-controller. See the README to flash the image with Raspberry Pi Imager 2, install the archive, or run ptz-update."
           if gh release view "$tag" >/dev/null 2>&1; then
             gh release upload "$tag" dist/* --clobber
