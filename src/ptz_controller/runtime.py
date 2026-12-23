@@ -87,7 +87,7 @@ class LiveState:
     def restart_required(self) -> bool:
         with self._lock:
             web = (self.config.web.enabled, self.config.web.host, self.config.web.port)
-            return self.config.station != self.started_station or web != self.started_web
+            return web != self.started_web
 
     def snapshot(self) -> dict:
         with self._lock:
@@ -127,8 +127,7 @@ class LiveState:
                 "leases": list(self.leases),
                 "cameras": [camera.id for camera in config.cameras],
                 "restart_required": (
-                    config.station != self.started_station
-                    or (config.web.enabled, config.web.host, config.web.port) != self.started_web
+                    (config.web.enabled, config.web.host, config.web.port) != self.started_web
                 ),
                 "config_error": self.config_error,
                 "control_enabled": self.control_enabled,

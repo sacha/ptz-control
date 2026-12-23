@@ -64,7 +64,7 @@ PAGE = """<!DOCTYPE html>
 <p class="note">Local network only. This page has no password.</p>
 <p id="role"></p>
 <p id="config-error" class="warn" hidden></p>
-<p id="restart" class="warn" hidden>Station or web settings changed.
+<p id="restart" class="warn" hidden>Web bind settings changed.
 Restart the service to apply them. The file is already saved.</p>
 <p>Selected camera: <strong id="camera">—</strong></p>
 <h2 id="joystick">Joystick</h2>
