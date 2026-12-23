@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import time
 
-from ptz_controller.config import CameraConfig
+from ptz_controller.config import CameraConfig, SerialPortConfig
 from ptz_controller.protocols.base import CameraControl, Motion
 from ptz_controller.protocols.pelco_d import PelcoD
 from ptz_controller.protocols.visca import ViscaSerial
@@ -89,17 +89,22 @@ class CameraBank:
         return device
 
 
-def build_cameras(cameras: list[CameraConfig] | tuple[CameraConfig, ...]) -> CameraBank:
+def build_cameras(
+    cameras: list[CameraConfig] | tuple[CameraConfig, ...],
+    serial_ports: tuple[SerialPortConfig, ...] | list[SerialPortConfig] = (),
+) -> CameraBank:
     pool = SerialPool()
     devices: dict[str, CameraControl] = {}
+    baud_for = {item.port: item.baud for item in serial_ports}
     for camera in cameras:
         device: CameraControl
+        baud = baud_for.get(camera.serial_port, camera.baud)
         if camera.protocol == "pelco_serial":
             device = PelcoD(
                 address=camera.address,
                 pool=pool,
                 port=camera.serial_port,
-                baud=camera.baud,
+                baud=baud,
                 pan_speed_max=camera.pan_speed_max,
                 tilt_speed_max=camera.tilt_speed_max,
                 zoom_speed_max=camera.zoom_speed_max,
@@ -110,7 +115,7 @@ def build_cameras(cameras: list[CameraConfig] | tuple[CameraConfig, ...]) -> Cam
                 address=camera.address,
                 pool=pool,
                 port=camera.serial_port,
-                baud=camera.baud,
+                baud=baud,
                 pan_speed_max=camera.pan_speed_max,
                 tilt_speed_max=camera.tilt_speed_max,
                 zoom_speed_max=camera.zoom_speed_max,

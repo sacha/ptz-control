@@ -6,11 +6,74 @@ Two Pelco-D addresses on one RS-485 adapter must not open the device twice
 
 from __future__ import annotations
 
+import glob
 import logging
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
+from pathlib import Path
 
 logger = logging.getLogger(__name__)
+
+
+def list_serial_ports() -> list[dict[str, str | bool]]:
+    """USB serial devices currently present. Prefer stable by-id paths."""
+
+    found: list[dict[str, str | bool]] = []
+    seen_paths: set[str] = set()
+    seen_targets: set[str] = set()
+
+    def add(path: str, label: str, target: str | None = None) -> None:
+        if path in seen_paths:
+            return
+        seen_paths.add(path)
+        item: dict[str, str | bool] = {"path": path, "label": label, "available": True}
+        if target:
+            item["target"] = target
+            seen_targets.add(target)
+        found.append(item)
+
+    by_id = Path("/dev/serial/by-id")
+    if by_id.is_dir():
+        for entry in sorted(by_id.iterdir()):
+            try:
+                target = str(entry.resolve())
+            except OSError:
+                target = ""
+            label = f"{entry.name} ({target})" if target else entry.name
+            add(str(entry), label, target or None)
+
+    for pattern in ("/dev/ttyUSB*", "/dev/ttyACM*", "/dev/ttyAMA*"):
+        for path in sorted(glob.glob(pattern)):
+            if path in seen_paths or path in seen_targets:
+                continue
+            add(path, path, path)
+    return found
+
+
+def serial_port_choices(configured: Iterable[str]) -> list[dict[str, str | bool]]:
+    """Detected ports, plus configured paths that are currently unplugged."""
+
+    detected = list_serial_ports()
+    available: set[str] = set()
+    for item in detected:
+        available.add(str(item["path"]))
+        target = item.get("target")
+        if isinstance(target, str) and target:
+            available.add(target)
+    choices = list(detected)
+    seen = set(available)
+    for path in configured:
+        if not path or path in seen:
+            continue
+        choices.append(
+            {
+                "path": path,
+                "label": f"{path} (unavailable)",
+                "available": False,
+            }
+        )
+        seen.add(path)
+    return choices
 
 
 class SerialPool:

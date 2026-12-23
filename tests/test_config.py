@@ -18,6 +18,9 @@ def test_example_config_loads_with_axes_unset():
     assert config.cameras[0].protocol == "visca_ip"
     assert config.cameras[0].ip_port == 52381
     assert config.cameras[1].protocol == "pelco_serial"
+    assert config.cameras[1].baud == 2400
+    assert config.serial_ports[0].port == "/dev/ttyUSB0"
+    assert config.serial_ports[0].baud == 2400
     assert config.default_camera == "astra"
     assert config.station is not None
     assert config.station.id == "pi-1"
@@ -113,4 +116,71 @@ joystick:
         encoding="utf-8",
     )
     with pytest.raises(ConfigError, match="deadzone"):
+        load_config(path)
+
+
+def test_legacy_camera_baud_still_loads(tmp_path):
+    path = tmp_path / "config.yaml"
+    path.write_text(
+        """
+joystick:
+  name_contains: panel
+  pan: {code: null, deadzone: 0, expo: 0}
+  tilt: {code: null, deadzone: 0, expo: 0}
+  zoom: {code: null, deadzone: 0, expo: 0}
+cameras:
+  - {id: a, protocol: pelco_serial, address: 1, port: /dev/ttyUSB0, baud: 9600}
+  - {id: b, protocol: pelco_serial, address: 2, port: /dev/ttyUSB0, baud: 9600}
+""",
+        encoding="utf-8",
+    )
+    config = load_config(path)
+    assert [camera.baud for camera in config.cameras] == [9600, 9600]
+    assert config.serial_ports[0].port == "/dev/ttyUSB0"
+    assert config.serial_ports[0].baud == 9600
+
+
+def test_serial_port_baud_applies_to_cameras_on_that_port(tmp_path):
+    path = tmp_path / "config.yaml"
+    path.write_text(
+        """
+joystick:
+  name_contains: panel
+  pan: {code: null, deadzone: 0, expo: 0}
+  tilt: {code: null, deadzone: 0, expo: 0}
+  zoom: {code: null, deadzone: 0, expo: 0}
+serial:
+  - {port: /dev/ttyUSB0, baud: 9600}
+  - {port: /dev/ttyUSB1, baud: 2400}
+cameras:
+  - {id: a, protocol: pelco_serial, address: 1, port: /dev/ttyUSB0}
+  - {id: b, protocol: pelco_serial, address: 2, port: /dev/ttyUSB0}
+""",
+        encoding="utf-8",
+    )
+    config = load_config(path)
+    assert [camera.baud for camera in config.cameras] == [9600, 9600]
+    assert [(item.port, item.baud) for item in config.serial_ports] == [
+        ("/dev/ttyUSB0", 9600),
+        ("/dev/ttyUSB1", 2400),
+    ]
+
+
+def test_camera_baud_must_match_serial_port_baud(tmp_path):
+    path = tmp_path / "config.yaml"
+    path.write_text(
+        """
+joystick:
+  name_contains: panel
+  pan: {code: null, deadzone: 0, expo: 0}
+  tilt: {code: null, deadzone: 0, expo: 0}
+  zoom: {code: null, deadzone: 0, expo: 0}
+serial:
+  - {port: /dev/ttyUSB0, baud: 2400}
+cameras:
+  - {id: a, protocol: pelco_serial, address: 1, port: /dev/ttyUSB0, baud: 9600}
+""",
+        encoding="utf-8",
+    )
+    with pytest.raises(ConfigError, match="does not match"):
         load_config(path)

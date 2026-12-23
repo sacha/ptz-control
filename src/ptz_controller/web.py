@@ -8,10 +8,23 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
 
-from ptz_controller.config import ConfigError, save_config_text, update_axis_center
+from ptz_controller.actions import DISCRETE_PTZ, LENS_DIRECTION
+from ptz_controller.companion import ENDPOINTS
+from ptz_controller.config import (
+    ConfigError,
+    load_form_config_mapping,
+    save_config_mapping,
+    save_config_text,
+    update_axis_center,
+)
 from ptz_controller.runtime import LiveState
+from ptz_controller.serial_port import serial_port_choices
 
 logger = logging.getLogger(__name__)
+
+PTZ_ACTIONS = tuple(sorted(set(LENS_DIRECTION) | DISCRETE_PTZ | {"select_camera"}))
+LENS_ACTIONS = tuple(sorted(LENS_DIRECTION))
+PRESET_ACTIONS = ("preset_clear", "preset_recall", "preset_store")
 
 PAGE = """<!DOCTYPE html>
 <html lang="en">
@@ -20,15 +33,23 @@ PAGE = """<!DOCTYPE html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>PTZ controller</title>
 <style>
-  body { font-family: sans-serif; margin: 1.25rem; line-height: 1.4; max-width: 52rem; }
+  body { font-family: sans-serif; margin: 1.25rem; line-height: 1.4; max-width: 64rem; }
   h1 { font-size: 1.3rem; }
+  h2 { font-size: 1.1rem; margin-top: 1.4rem; }
+  h3 { font-size: 1rem; margin: 0.8rem 0 0.4rem; }
   table { border-collapse: collapse; width: 100%; margin: 0.5rem 0 1rem; }
   th, td { border: 1px solid #ccc; padding: 0.3rem 0.5rem; text-align: left; }
   textarea { width: 100%; min-height: 22rem; font-family: ui-monospace, monospace;
     font-size: 0.85rem; }
   button { margin: 0.25rem 0.4rem 0.25rem 0; }
+  label { display: inline-block; margin: 0.2rem 0.8rem 0.2rem 0; }
+  input[type="text"], input[type="number"], select { min-width: 8rem; }
+  fieldset { border: 1px solid #ccc; margin: 0.6rem 0; padding: 0.6rem 0.8rem; }
   .warn { background: #fff3cd; padding: 0.5rem 0.7rem; }
   .note { color: #333; }
+  .row { margin: 0.25rem 0; }
+  .card { border: 1px solid #ddd; padding: 0.5rem 0.7rem; margin: 0.5rem 0; }
+  .hidden { display: none; }
 </style>
 </head>
 <body>
@@ -54,20 +75,166 @@ Restart the service to apply them. The file is already saved.</p>
   <tbody id="leases"></tbody>
 </table>
 <h2>Config</h2>
-<p class="note">This is the service YAML. Saving replaces
-<code>/etc/ptz-controller/config.yaml</code> and keeps it across reboot.</p>
-<textarea id="yaml" spellcheck="false"></textarea>
+<p class="note">Saving writes the same file the service loads,
+<code>/etc/ptz-controller/config.yaml</code>, and keeps it across reboot.
+The form is the normal editor. YAML comments are kept only when you save from
+advanced YAML mode.</p>
 <p>
-  <button id="save" type="button">Save config</button>
-  <button id="reload" type="button">Reload from disk</button>
-  <span id="msg"></span>
+  <label><input type="checkbox" id="advanced"> Advanced: edit YAML</label>
 </p>
+<div id="form-wrap">
+  <form id="config-form"></form>
+  <p>
+    <button id="save-form" type="button">Save config</button>
+    <button id="reload-form" type="button">Reload from disk</button>
+  </p>
+</div>
+<div id="yaml-wrap" class="hidden">
+  <p class="note">This is the service YAML. Saving replaces the file after validation.</p>
+  <textarea id="yaml" spellcheck="false"></textarea>
+  <p>
+    <button id="save-yaml" type="button">Save YAML</button>
+    <button id="reload-yaml" type="button">Reload from disk</button>
+  </p>
+</div>
+<p><span id="msg"></span></p>
 <script>
+const META = __META__;
 let state = null;
+let config = null;
+let serialPorts = [];
 function cell(text) {
   const td = document.createElement("td");
   td.textContent = text == null ? "" : String(text);
   return td;
+}
+function setMsg(text) {
+  document.getElementById("msg").textContent = text;
+}
+function field(label, input) {
+  const wrap = document.createElement("label");
+  wrap.append(label + " ", input);
+  return wrap;
+}
+function applyAttrs(input, attrs) {
+  if (!attrs) return;
+  for (const [key, value] of Object.entries(attrs)) {
+    if (key === "dataset" && value && typeof value === "object") {
+      for (const [dataKey, dataValue] of Object.entries(value)) {
+        input.dataset[dataKey] = dataValue;
+      }
+    } else {
+      input[key] = value;
+    }
+  }
+}
+function textInput(value, attrs) {
+  const input = document.createElement("input");
+  input.type = "text";
+  input.value = value == null ? "" : String(value);
+  applyAttrs(input, attrs);
+  return input;
+}
+function numberInput(value, attrs) {
+  const input = document.createElement("input");
+  input.type = "number";
+  input.step = "any";
+  if (value != null && value !== "") input.value = String(value);
+  applyAttrs(input, attrs);
+  return input;
+}
+function checkbox(checked) {
+  const input = document.createElement("input");
+  input.type = "checkbox";
+  input.checked = !!checked;
+  return input;
+}
+function selectInput(options, value) {
+  const select = document.createElement("select");
+  for (const option of options) {
+    const item = document.createElement("option");
+    item.value = option;
+    item.textContent = option;
+    select.append(item);
+  }
+  if (value != null) select.value = String(value);
+  return select;
+}
+function serialPortChoices(current) {
+  const choices = serialPorts.slice();
+  const seen = new Set();
+  const available = new Set();
+  for (const item of choices) {
+    seen.add(item.path);
+    if (item.available !== false) available.add(item.path);
+    if (item.target) {
+      seen.add(item.target);
+      available.add(item.target);
+    }
+  }
+  if (current && !seen.has(current)) {
+    choices.push({
+      path: current,
+      label: available.has(current) ? current : current + " (unavailable)",
+      available: available.has(current)
+    });
+  } else if (current && !choices.some(item => item.path === current)) {
+    choices.push({
+      path: current,
+      label: available.has(current) ? current : current + " (unavailable)",
+      available: available.has(current)
+    });
+  }
+  return choices;
+}
+function portSelect(current) {
+  const select = document.createElement("select");
+  select.dataset.field = "port";
+  const choices = serialPortChoices(current);
+  if (!choices.length) {
+    const item = document.createElement("option");
+    item.value = current || "/dev/ttyUSB0";
+    item.textContent = item.value + " (unavailable)";
+    select.append(item);
+  }
+  for (const choice of choices) {
+    const item = document.createElement("option");
+    item.value = choice.path;
+    item.textContent = choice.available === false
+      ? choice.path + " (unavailable)"
+      : (choice.label || choice.path);
+    select.append(item);
+  }
+  if (current) select.value = current;
+  return select;
+}
+function ensureSerialPort(mapping, port, baud) {
+  mapping.serial = mapping.serial || [];
+  if (!mapping.serial.some(item => item.port === port)) {
+    mapping.serial.push({port, baud: baud || 2400});
+  }
+}
+function parseCode(text) {
+  const trimmed = text.trim();
+  if (!trimmed) return null;
+  if (/^-?\\d+$/.test(trimmed)) return Number(trimmed);
+  return trimmed;
+}
+function parseOptionalNumber(text) {
+  const trimmed = String(text).trim();
+  if (!trimmed) return null;
+  return Number(trimmed);
+}
+function parseRequiredNumber(text, fallback) {
+  const value = parseOptionalNumber(text);
+  return value == null ? fallback : value;
+}
+function cameraIds() {
+  return (config && config.cameras ? config.cameras : []).map(camera => camera.id).filter(Boolean);
+}
+function companionActionIds() {
+  const actions = config && config.companion && config.companion.actions;
+  return actions ? Object.keys(actions) : [];
 }
 function render() {
   if (!state) return;
@@ -106,7 +273,7 @@ function render() {
   buttons.replaceChildren();
   if (!state.buttons.length) {
     const row = document.createElement("tr");
-    const td = cell("No button codes set. Null codes stay hidden until you edit the YAML.");
+    const td = cell("No button codes set. Null codes stay hidden until you set a code.");
     td.colSpan = 4;
     row.append(td);
     buttons.append(row);
@@ -137,20 +304,612 @@ async function tick() {
     state = await response.json();
     render();
   } catch (err) {
-    document.getElementById("msg").textContent = "State unavailable";
+    setMsg("State unavailable");
   }
+}
+function axisFields(name, axis) {
+  const box = document.createElement("fieldset");
+  box.dataset.axis = name;
+  const legend = document.createElement("legend");
+  legend.textContent = name;
+  box.append(legend);
+  const code = textInput(axis.code, {dataset: {field: "code"}});
+  const invert = checkbox(axis.invert);
+  invert.dataset.field = "invert";
+  const center = numberInput(axis.center, {dataset: {field: "center"}});
+  const deadzone = numberInput(axis.deadzone, {dataset: {field: "deadzone"}, step: "0.01"});
+  const expo = numberInput(axis.expo, {dataset: {field: "expo"}, step: "0.01"});
+  box.append(
+    field("code", code),
+    field("invert", invert),
+    field("center", center),
+    field("deadzone", deadzone),
+    field("expo", expo)
+  );
+  return box;
+}
+function cameraCard(camera, index) {
+  const card = document.createElement("div");
+  card.className = "card";
+  card.dataset.camera = String(index);
+  const protocol = selectInput(["pelco_serial", "visca_serial", "visca_ip"], camera.protocol);
+  protocol.dataset.field = "protocol";
+  const id = textInput(camera.id, {dataset: {field: "id"}});
+  const address = numberInput(camera.address, {dataset: {field: "address"}});
+  const host = textInput(camera.host, {dataset: {field: "host"}});
+  const serial = camera.protocol !== "visca_ip";
+  const port = serial
+    ? portSelect(camera.port)
+    : numberInput(camera.port, {dataset: {field: "port"}});
+  const pan = numberInput(camera.pan_speed_max, {dataset: {field: "pan_speed_max"}});
+  const tilt = numberInput(camera.tilt_speed_max, {dataset: {field: "tilt_speed_max"}});
+  const zoom = numberInput(camera.zoom_speed_max, {dataset: {field: "zoom_speed_max"}});
+  const focus = numberInput(camera.focus_speed, {dataset: {field: "focus_speed"}});
+  const pelco = camera.protocol === "pelco_serial";
+  card.append(
+    field("id", id),
+    field("protocol", protocol),
+    field("address", address),
+    field("host", host),
+    field(serial ? "serial port" : "UDP port", port),
+    field("pan speed max", pan),
+    field("tilt speed max", tilt),
+    field("zoom speed max", zoom),
+    field("focus speed", focus)
+  );
+  address.parentElement.classList.toggle("hidden", !serial);
+  host.parentElement.classList.toggle("hidden", serial);
+  focus.parentElement.classList.toggle("hidden", !pelco);
+  protocol.addEventListener("change", () => {
+    const next = collectForm();
+    next.cameras[index].protocol = protocol.value;
+    if (protocol.value === "visca_ip") {
+      next.cameras[index].host = next.cameras[index].host || "192.0.2.40";
+      next.cameras[index].port = 52381;
+    } else {
+      const fallback = (serialPorts[0] && serialPorts[0].path) || "/dev/ttyUSB0";
+      const currentPort = next.cameras[index].port;
+      next.cameras[index].port = typeof currentPort === "string" && currentPort.startsWith("/")
+        ? currentPort
+        : fallback;
+      next.cameras[index].address = next.cameras[index].address || 1;
+      ensureSerialPort(
+        next,
+        next.cameras[index].port,
+        protocol.value === "pelco_serial" ? 2400 : 9600
+      );
+    }
+    config = next;
+    renderForm();
+  });
+  const remove = document.createElement("button");
+  remove.type = "button";
+  remove.textContent = "Remove camera";
+  remove.addEventListener("click", () => {
+    const next = collectForm();
+    next.cameras.splice(index, 1);
+    config = next;
+    renderForm();
+  });
+  card.append(remove);
+  return card;
+}
+function connectionCard(name, connection) {
+  const card = document.createElement("div");
+  card.className = "card";
+  card.dataset.connection = name;
+  const host = textInput(connection.host, {dataset: {field: "host"}});
+  const port = numberInput(connection.port, {dataset: {field: "port"}});
+  const scheme = selectInput(["http", "https"], connection.scheme || "http");
+  scheme.dataset.field = "scheme";
+  const authorization = textInput(connection.authorization, {dataset: {field: "authorization"}});
+  card.append(
+    document.createTextNode(name),
+    field("host", host),
+    field("port", port),
+    field("scheme", scheme),
+    field("authorization", authorization)
+  );
+  const remove = document.createElement("button");
+  remove.type = "button";
+  remove.textContent = "Remove connection";
+  remove.addEventListener("click", () => {
+    const next = collectForm();
+    delete next.companion.connections[name];
+    config = next;
+    renderForm();
+  });
+  card.append(remove);
+  return card;
+}
+function actionCard(name, action) {
+  const card = document.createElement("div");
+  card.className = "card";
+  card.dataset.companionAction = name;
+  const connections = Object.keys((config.companion && config.companion.connections) || {});
+  const connection = selectInput(connections.length ? connections : [""], action.connection);
+  connection.dataset.field = "connection";
+  const page = numberInput(action.page, {dataset: {field: "page"}});
+  const row = numberInput(action.row, {dataset: {field: "row"}});
+  const column = numberInput(action.column, {dataset: {field: "column"}});
+  const endpoint = selectInput(META.endpoints, action.endpoint || "press");
+  endpoint.dataset.field = "endpoint";
+  card.append(
+    document.createTextNode(name),
+    field("connection", connection),
+    field("page", page),
+    field("row", row),
+    field("column", column),
+    field("endpoint", endpoint)
+  );
+  const remove = document.createElement("button");
+  remove.type = "button";
+  remove.textContent = "Remove action";
+  remove.addEventListener("click", () => {
+    const next = collectForm();
+    delete next.companion.actions[name];
+    config = next;
+    renderForm();
+  });
+  card.append(remove);
+  return card;
+}
+function buttonCard(binding, index) {
+  const card = document.createElement("div");
+  card.className = "card";
+  card.dataset.button = String(index);
+  const parts = String(binding.action || "ptz:home").split(":");
+  const kind = parts[0] === "companion" ? "companion" : "ptz";
+  const target = parts[1] || "home";
+  const name = textInput(binding.name, {dataset: {field: "name"}});
+  const code = textInput(binding.code, {dataset: {field: "code"}});
+  const edge = selectInput(["press", "down", "up", "hold"], binding.edge || "press");
+  edge.dataset.field = "edge";
+  const kindSelect = selectInput(["ptz", "companion"], kind);
+  kindSelect.dataset.field = "kind";
+  const ptzTarget = selectInput(META.ptz_actions, kind === "ptz" ? target : "home");
+  ptzTarget.dataset.field = "ptz_target";
+  const companionTarget = selectInput(
+    companionActionIds().length ? companionActionIds() : [""],
+    kind === "companion" ? target : (companionActionIds()[0] || "")
+  );
+  companionTarget.dataset.field = "companion_target";
+  const camera = selectInput(cameraIds().length ? cameraIds() : [""], binding.camera || "");
+  camera.dataset.field = "camera";
+  const preset = numberInput(binding.preset, {dataset: {field: "preset"}});
+  const pulse = numberInput(binding.pulse_ms, {dataset: {field: "pulse_ms"}});
+  card.append(
+    field("name", name),
+    field("code", code),
+    field("edge", edge),
+    field("kind", kindSelect),
+    field("PTZ action", ptzTarget),
+    field("Companion action", companionTarget),
+    field("camera", camera),
+    field("preset", preset),
+    field("pulse ms", pulse)
+  );
+  function sync() {
+    const isCompanion = kindSelect.value === "companion";
+    const action = ptzTarget.value;
+    ptzTarget.parentElement.classList.toggle("hidden", isCompanion);
+    companionTarget.parentElement.classList.toggle("hidden", !isCompanion);
+    camera.parentElement.classList.toggle("hidden", isCompanion || action !== "select_camera");
+    preset.parentElement.classList.toggle(
+      "hidden",
+      isCompanion || !META.preset_actions.includes(action)
+    );
+    pulse.parentElement.classList.toggle(
+      "hidden",
+      isCompanion || !META.lens_actions.includes(action)
+    );
+  }
+  kindSelect.addEventListener("change", sync);
+  ptzTarget.addEventListener("change", sync);
+  sync();
+  const remove = document.createElement("button");
+  remove.type = "button";
+  remove.textContent = "Remove binding";
+  remove.addEventListener("click", () => {
+    const next = collectForm();
+    next.buttons.splice(index, 1);
+    config = next;
+    renderForm();
+  });
+  card.append(remove);
+  return card;
+}
+function renderForm() {
+  if (!config) return;
+  const form = document.getElementById("config-form");
+  form.replaceChildren();
+  const joystick = config.joystick || {};
+  const station = config.station;
+  const web = config.web || {};
+  const companion = config.companion || {connections: {}, actions: {}};
+
+  const joy = document.createElement("fieldset");
+  joy.innerHTML = "<legend>Joystick</legend>";
+  const nameContains = textInput(joystick.name_contains, {id: "joy-name"});
+  const path = textInput(joystick.path, {id: "joy-path"});
+  const repeat = numberInput(joystick.repeat_hz, {id: "joy-repeat"});
+  joy.append(
+    field("name contains", nameContains),
+    field("path", path),
+    field("repeat Hz", repeat)
+  );
+  for (const name of ["pan", "tilt", "zoom"]) {
+    joy.append(axisFields(name, joystick[name] || {}));
+  }
+  form.append(joy);
+
+  const serialBox = document.createElement("fieldset");
+  serialBox.innerHTML = "<legend>Serial ports</legend>";
+  const serialNote = document.createElement("p");
+  serialNote.className = "note";
+  serialNote.textContent = "Baud is set once per port. An unplugged port stays "
+    + "in this list, marked unavailable, and can still be edited.";
+  serialBox.append(serialNote);
+  (config.serial || []).forEach((item, index) => {
+    const card = document.createElement("div");
+    card.className = "card";
+    card.dataset.serial = String(index);
+    const port = portSelect(item.port);
+    const baud = numberInput(item.baud, {dataset: {field: "baud"}});
+    card.append(field("port", port), field("baud", baud));
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.textContent = "Remove port";
+    remove.addEventListener("click", () => {
+      const next = collectForm();
+      next.serial.splice(index, 1);
+      config = next;
+      renderForm();
+    });
+    card.append(remove);
+    serialBox.append(card);
+  });
+  const addPort = document.createElement("button");
+  addPort.type = "button";
+  addPort.textContent = "Add serial port";
+  addPort.addEventListener("click", () => {
+    const next = collectForm();
+    const fallback = (serialPorts[0] && serialPorts[0].path) || "/dev/ttyUSB0";
+    ensureSerialPort(next, fallback, 2400);
+    config = next;
+    renderForm();
+  });
+  serialBox.append(addPort);
+  form.append(serialBox);
+
+  const cameras = document.createElement("fieldset");
+  cameras.innerHTML = "<legend>Cameras and outputs</legend>";
+  const defaultCamera = selectInput(
+    [""].concat(cameraIds()),
+    config.default_camera || ""
+  );
+  defaultCamera.id = "default-camera";
+  cameras.append(field("default camera", defaultCamera));
+  (config.cameras || []).forEach((camera, index) => cameras.append(cameraCard(camera, index)));
+  const addCamera = document.createElement("button");
+  addCamera.type = "button";
+  addCamera.textContent = "Add camera";
+  addCamera.addEventListener("click", () => {
+    const next = collectForm();
+    next.cameras.push({
+      id: "cam" + (next.cameras.length + 1),
+      protocol: "visca_ip",
+      host: "192.0.2.40",
+      port: 52381
+    });
+    config = next;
+    renderForm();
+  });
+  cameras.append(addCamera);
+  form.append(cameras);
+
+  const stationBox = document.createElement("fieldset");
+  stationBox.innerHTML = "<legend>Station and serial owner</legend>";
+  const stationOn = checkbox(!!station);
+  stationOn.id = "station-enabled";
+  stationBox.append(field("multi-station", stationOn));
+  const stationFields = document.createElement("div");
+  stationFields.id = "station-fields";
+  const sid = textInput(station && station.id, {id: "station-id"});
+  const owner = textInput(station && station.serial_owner, {id: "station-owner"});
+  const host = textInput(station && station.serial_host, {id: "station-host"});
+  const sport = numberInput(station && station.serial_port, {id: "station-port"});
+  const listen = textInput(station && station.listen_host, {id: "station-listen"});
+  const hold = numberInput(station && station.hold_seconds, {id: "station-hold"});
+  stationFields.append(
+    field("this Pi id", sid),
+    field("serial owner", owner),
+    field("serial host", host),
+    field("serial UDP port", sport),
+    field("listen host", listen),
+    field("hold seconds", hold)
+  );
+  stationFields.classList.toggle("hidden", !station);
+  stationOn.addEventListener("change", () => {
+    stationFields.classList.toggle("hidden", !stationOn.checked);
+  });
+  stationBox.append(stationFields);
+  form.append(stationBox);
+
+  const webBox = document.createElement("fieldset");
+  webBox.innerHTML = "<legend>Web</legend>";
+  const webOn = checkbox(web.enabled !== false);
+  webOn.id = "web-enabled";
+  const webHost = textInput(web.host || "0.0.0.0", {id: "web-host"});
+  const webPort = numberInput(web.port == null ? 8080 : web.port, {id: "web-port"});
+  webBox.append(field("enabled", webOn), field("host", webHost), field("port", webPort));
+  form.append(webBox);
+
+  const companionBox = document.createElement("fieldset");
+  companionBox.innerHTML = "<legend>Companion</legend>";
+  const timeout = numberInput(
+    companion.timeout_seconds == null ? 2 : companion.timeout_seconds,
+    {id: "companion-timeout"}
+  );
+  companionBox.append(field("timeout seconds", timeout));
+  const connectionsTitle = document.createElement("h3");
+  connectionsTitle.textContent = "Connections";
+  companionBox.append(connectionsTitle);
+  for (const [name, connection] of Object.entries(companion.connections || {})) {
+    companionBox.append(connectionCard(name, connection || {}));
+  }
+  const newConn = textInput("", {id: "new-connection", placeholder: "name"});
+  const addConn = document.createElement("button");
+  addConn.type = "button";
+  addConn.textContent = "Add connection";
+  addConn.addEventListener("click", () => {
+    const name = newConn.value.trim();
+    if (!name) return;
+    const next = collectForm();
+    next.companion.connections[name] = {host: "127.0.0.1", port: 8000, scheme: "http"};
+    config = next;
+    renderForm();
+  });
+  companionBox.append(field("new connection", newConn), addConn);
+  const actionsTitle = document.createElement("h3");
+  actionsTitle.textContent = "Actions";
+  companionBox.append(actionsTitle);
+  for (const [name, action] of Object.entries(companion.actions || {})) {
+    companionBox.append(actionCard(name, action || {}));
+  }
+  const newAction = textInput("", {id: "new-action", placeholder: "name"});
+  const addAction = document.createElement("button");
+  addAction.type = "button";
+  addAction.textContent = "Add action";
+  addAction.addEventListener("click", () => {
+    const name = newAction.value.trim();
+    if (!name) return;
+    const next = collectForm();
+    const first = Object.keys(next.companion.connections)[0] || "";
+    next.companion.actions[name] = {
+      connection: first, page: 1, row: 0, column: 0, endpoint: "press"
+    };
+    config = next;
+    renderForm();
+  });
+  companionBox.append(field("new action", newAction), addAction);
+  form.append(companionBox);
+
+  const buttonsBox = document.createElement("fieldset");
+  buttonsBox.innerHTML = "<legend>Button bindings</legend>";
+  (config.buttons || []).forEach((binding, index) => {
+    buttonsBox.append(buttonCard(binding, index));
+  });
+  const addButton = document.createElement("button");
+  addButton.type = "button";
+  addButton.textContent = "Add binding";
+  addButton.addEventListener("click", () => {
+    const next = collectForm();
+    next.buttons.push({
+      name: "button-" + (next.buttons.length + 1),
+      code: null,
+      edge: "press",
+      action: "ptz:home"
+    });
+    config = next;
+    renderForm();
+  });
+  buttonsBox.append(addButton);
+  form.append(buttonsBox);
+}
+function collectAxis(box) {
+  const code = parseCode(box.querySelector('[data-field="code"]').value);
+  const invert = box.querySelector('[data-field="invert"]').checked;
+  const center = parseOptionalNumber(box.querySelector('[data-field="center"]').value);
+  const deadzone = parseRequiredNumber(box.querySelector('[data-field="deadzone"]').value, 0.08);
+  const expo = parseRequiredNumber(box.querySelector('[data-field="expo"]').value, 0.3);
+  const axis = {code, invert, deadzone, expo};
+  if (center != null) axis.center = center;
+  else axis.center = null;
+  return axis;
+}
+function collectForm() {
+  const joystick = {
+    name_contains: document.getElementById("joy-name").value,
+    path: document.getElementById("joy-path").value.trim() || null,
+    repeat_hz: parseRequiredNumber(document.getElementById("joy-repeat").value, 10),
+    pan: collectAxis(document.querySelector('[data-axis="pan"]')),
+    tilt: collectAxis(document.querySelector('[data-axis="tilt"]')),
+    zoom: collectAxis(document.querySelector('[data-axis="zoom"]'))
+  };
+  const cameras = [];
+  for (const card of document.querySelectorAll("[data-camera]")) {
+    const protocol = card.querySelector('[data-field="protocol"]').value;
+    const camera = {
+      id: card.querySelector('[data-field="id"]').value.trim(),
+      protocol,
+      pan_speed_max: parseOptionalNumber(
+        card.querySelector('[data-field="pan_speed_max"]').value
+      ),
+      tilt_speed_max: parseOptionalNumber(
+        card.querySelector('[data-field="tilt_speed_max"]').value
+      ),
+      zoom_speed_max: parseOptionalNumber(
+        card.querySelector('[data-field="zoom_speed_max"]').value
+      )
+    };
+    if (protocol === "visca_ip") {
+      camera.host = card.querySelector('[data-field="host"]').value.trim();
+      camera.port = parseRequiredNumber(card.querySelector('[data-field="port"]').value, 52381);
+    } else {
+      camera.address = parseRequiredNumber(card.querySelector('[data-field="address"]').value, 1);
+      camera.port = card.querySelector('[data-field="port"]').value.trim();
+      if (protocol === "pelco_serial") {
+        camera.focus_speed = parseOptionalNumber(
+          card.querySelector('[data-field="focus_speed"]').value
+        );
+      }
+    }
+    for (const key of ["pan_speed_max", "tilt_speed_max", "zoom_speed_max", "focus_speed"]) {
+      if (camera[key] == null) delete camera[key];
+    }
+    cameras.push(camera);
+  }
+  const defaultCamera = document.getElementById("default-camera").value;
+  const serial = [];
+  for (const card of document.querySelectorAll("[data-serial]")) {
+    serial.push({
+      port: card.querySelector('[data-field="port"]').value,
+      baud: parseRequiredNumber(card.querySelector('[data-field="baud"]').value, 2400)
+    });
+  }
+  for (const camera of cameras) {
+    if (camera.protocol === "visca_ip" || !camera.port) continue;
+    if (!serial.some(item => item.port === camera.port)) {
+      serial.push({port: camera.port, baud: 2400});
+    }
+  }
+  const payload = {
+    joystick,
+    serial,
+    cameras,
+    default_camera: defaultCamera || null,
+    web: {
+      enabled: document.getElementById("web-enabled").checked,
+      host: document.getElementById("web-host").value.trim(),
+      port: parseRequiredNumber(document.getElementById("web-port").value, 8080)
+    },
+    companion: {
+      timeout_seconds: parseRequiredNumber(
+        document.getElementById("companion-timeout").value, 2
+      ),
+      connections: {},
+      actions: {}
+    },
+    buttons: []
+  };
+  if (document.getElementById("station-enabled").checked) {
+    payload.station = {
+      id: document.getElementById("station-id").value.trim(),
+      serial_owner: document.getElementById("station-owner").value.trim(),
+      serial_host: document.getElementById("station-host").value.trim(),
+      serial_port: parseRequiredNumber(document.getElementById("station-port").value, 47000),
+      listen_host: document.getElementById("station-listen").value.trim() || "0.0.0.0",
+      hold_seconds: parseRequiredNumber(document.getElementById("station-hold").value, 0.4)
+    };
+  } else {
+    payload.station = null;
+  }
+  for (const card of document.querySelectorAll("[data-connection]")) {
+    const name = card.dataset.connection;
+    const authorization = card.querySelector('[data-field="authorization"]').value.trim();
+    payload.companion.connections[name] = {
+      host: card.querySelector('[data-field="host"]').value.trim(),
+      port: parseRequiredNumber(card.querySelector('[data-field="port"]').value, 8000),
+      scheme: card.querySelector('[data-field="scheme"]').value,
+      authorization: authorization || null
+    };
+  }
+  for (const card of document.querySelectorAll("[data-companion-action]")) {
+    const name = card.dataset.companionAction;
+    payload.companion.actions[name] = {
+      connection: card.querySelector('[data-field="connection"]').value,
+      page: parseRequiredNumber(card.querySelector('[data-field="page"]').value, 1),
+      row: parseRequiredNumber(card.querySelector('[data-field="row"]').value, 0),
+      column: parseRequiredNumber(card.querySelector('[data-field="column"]').value, 0),
+      endpoint: card.querySelector('[data-field="endpoint"]').value
+    };
+  }
+  for (const card of document.querySelectorAll("[data-button]")) {
+    const kind = card.querySelector('[data-field="kind"]').value;
+    const target = kind === "companion"
+      ? card.querySelector('[data-field="companion_target"]').value
+      : card.querySelector('[data-field="ptz_target"]').value;
+    const binding = {
+      name: card.querySelector('[data-field="name"]').value.trim(),
+      code: parseCode(card.querySelector('[data-field="code"]').value),
+      edge: card.querySelector('[data-field="edge"]').value,
+      action: kind + ":" + target
+    };
+    if (kind === "ptz" && target === "select_camera") {
+      binding.camera = card.querySelector('[data-field="camera"]').value;
+    }
+    if (kind === "ptz" && META.preset_actions.includes(target)) {
+      binding.preset = parseOptionalNumber(card.querySelector('[data-field="preset"]').value);
+    }
+    if (kind === "ptz" && META.lens_actions.includes(target)) {
+      const pulse = parseOptionalNumber(card.querySelector('[data-field="pulse_ms"]').value);
+      if (pulse != null) binding.pulse_ms = pulse;
+    }
+    payload.buttons.push(binding);
+  }
+  return payload;
+}
+async function loadSerialPorts() {
+  try {
+    const response = await fetch("/api/serial-ports");
+    serialPorts = response.ok ? await response.json() : [];
+  } catch (err) {
+    serialPorts = [];
+  }
+}
+async function loadForm() {
+  await loadSerialPorts();
+  const response = await fetch("/api/config.json");
+  if (!response.ok) {
+    setMsg(await response.text() + " Use advanced YAML mode to repair the file.");
+    return;
+  }
+  config = await response.json();
+  renderForm();
 }
 async function loadYaml() {
   const response = await fetch("/api/config");
   document.getElementById("yaml").value = await response.text();
 }
-async function save() {
+async function saveForm() {
+  if (!document.getElementById("joy-name")) {
+    setMsg("Form is not loaded. Use advanced YAML mode to repair the file.");
+    return;
+  }
+  const payload = collectForm();
+  const response = await fetch("/api/config.json", {
+    method: "PUT",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify(payload)
+  });
+  setMsg(response.ok ? "Saved" : await response.text());
+  if (response.ok) {
+    await loadForm();
+    await loadYaml();
+    tick();
+  }
+}
+async function saveYaml() {
   const response = await fetch("/api/config", {
     method: "PUT",
     body: document.getElementById("yaml").value
   });
-  document.getElementById("msg").textContent = response.ok ? "Saved" : await response.text();
-  if (response.ok) tick();
+  setMsg(response.ok ? "Saved" : await response.text());
+  if (response.ok) {
+    await loadForm();
+    tick();
+  }
 }
 async function setCenter(axis) {
   const response = await fetch("/api/center", {
@@ -159,14 +918,25 @@ async function setCenter(axis) {
     body: JSON.stringify({axis})
   });
   const note = response.ok ? "Saved center for " + axis : await response.text();
-  document.getElementById("msg").textContent = note;
+  setMsg(note);
   if (response.ok) {
+    await loadForm();
     await loadYaml();
     tick();
   }
 }
-document.getElementById("save").addEventListener("click", save);
-document.getElementById("reload").addEventListener("click", loadYaml);
+function setAdvanced(on) {
+  document.getElementById("form-wrap").classList.toggle("hidden", on);
+  document.getElementById("yaml-wrap").classList.toggle("hidden", !on);
+}
+document.getElementById("advanced").addEventListener("change", event => {
+  setAdvanced(event.target.checked);
+});
+document.getElementById("save-form").addEventListener("click", saveForm);
+document.getElementById("reload-form").addEventListener("click", loadForm);
+document.getElementById("save-yaml").addEventListener("click", saveYaml);
+document.getElementById("reload-yaml").addEventListener("click", loadYaml);
+loadForm();
 loadYaml();
 tick();
 setInterval(tick, 250);
@@ -174,6 +944,16 @@ setInterval(tick, 250);
 </body>
 </html>
 """
+
+
+def page_html() -> str:
+    meta = {
+        "ptz_actions": list(PTZ_ACTIONS),
+        "lens_actions": list(LENS_ACTIONS),
+        "preset_actions": list(PRESET_ACTIONS),
+        "endpoints": list(ENDPOINTS),
+    }
+    return PAGE.replace("__META__", json.dumps(meta))
 
 
 def start_web(live: LiveState) -> ThreadingHTTPServer:
@@ -190,6 +970,12 @@ def start_web(live: LiveState) -> ThreadingHTTPServer:
     return httpd
 
 
+def _apply_saved(live: LiveState, config) -> None:
+    live.replace_config(config)
+    if live.on_reload is not None:
+        live.on_reload(config)
+
+
 def _handler(live: LiveState):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt: str, *args) -> None:
@@ -198,7 +984,7 @@ def _handler(live: LiveState):
         def do_GET(self) -> None:
             path = urlparse(self.path).path
             if path == "/":
-                self._send(200, "text/html; charset=utf-8", PAGE)
+                self._send(200, "text/html; charset=utf-8", page_html())
             elif path == "/api/state":
                 body = json.dumps(live.snapshot()).encode("utf-8")
                 self._send(200, "application/json", body)
@@ -209,28 +995,68 @@ def _handler(live: LiveState):
                     self._send(500, "text/plain; charset=utf-8", str(exc))
                     return
                 self._send(200, "text/yaml; charset=utf-8", text)
+            elif path == "/api/config.json":
+                try:
+                    mapping = load_form_config_mapping(live.path)
+                except ConfigError as exc:
+                    self._send(400, "text/plain; charset=utf-8", str(exc))
+                    return
+                except OSError as exc:
+                    self._send(500, "text/plain; charset=utf-8", str(exc))
+                    return
+                body = json.dumps(mapping).encode("utf-8")
+                self._send(200, "application/json", body)
+            elif path == "/api/serial-ports":
+                configured = []
+                current = live.get_config()
+                for item in current.serial_ports:
+                    configured.append(item.port)
+                for camera in current.cameras:
+                    if camera.serial_port:
+                        configured.append(camera.serial_port)
+                body = json.dumps(serial_port_choices(configured)).encode("utf-8")
+                self._send(200, "application/json", body)
             else:
                 self._send(404, "text/plain; charset=utf-8", "not found")
 
         def do_PUT(self) -> None:
-            if urlparse(self.path).path != "/api/config":
-                self._send(404, "text/plain; charset=utf-8", "not found")
+            path = urlparse(self.path).path
+            if path == "/api/config":
+                text = self._read(256 * 1024)
+                if text is None:
+                    return
+                try:
+                    config = save_config_text(live.path, text)
+                except ConfigError as exc:
+                    self._send(400, "text/plain; charset=utf-8", str(exc))
+                    return
+                except OSError as exc:
+                    self._send(500, "text/plain; charset=utf-8", str(exc))
+                    return
+                _apply_saved(live, config)
+                self._send(204, "text/plain; charset=utf-8", "")
                 return
-            text = self._read(256 * 1024)
-            if text is None:
+            if path == "/api/config.json":
+                raw = self._read(256 * 1024)
+                if raw is None:
+                    return
+                try:
+                    payload = json.loads(raw)
+                except json.JSONDecodeError:
+                    self._send(400, "text/plain; charset=utf-8", "config JSON is not valid")
+                    return
+                try:
+                    config = save_config_mapping(live.path, payload)
+                except ConfigError as exc:
+                    self._send(400, "text/plain; charset=utf-8", str(exc))
+                    return
+                except OSError as exc:
+                    self._send(500, "text/plain; charset=utf-8", str(exc))
+                    return
+                _apply_saved(live, config)
+                self._send(204, "text/plain; charset=utf-8", "")
                 return
-            try:
-                config = save_config_text(live.path, text)
-            except ConfigError as exc:
-                self._send(400, "text/plain; charset=utf-8", str(exc))
-                return
-            except OSError as exc:
-                self._send(500, "text/plain; charset=utf-8", str(exc))
-                return
-            live.replace_config(config)
-            if live.on_reload is not None:
-                live.on_reload(config)
-            self._send(204, "text/plain; charset=utf-8", "")
+            self._send(404, "text/plain; charset=utf-8", "not found")
 
         def do_POST(self) -> None:
             if urlparse(self.path).path != "/api/center":
@@ -259,9 +1085,7 @@ def _handler(live: LiveState):
             except OSError as exc:
                 self._send(500, "text/plain; charset=utf-8", str(exc))
                 return
-            live.replace_config(config)
-            if live.on_reload is not None:
-                live.on_reload(config)
+            _apply_saved(live, config)
             self._send(204, "text/plain; charset=utf-8", "")
 
         def _read(self, limit: int) -> str | None:

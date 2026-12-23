@@ -5,11 +5,19 @@ import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
-from ptz_controller.config import load_config
+from ptz_controller.config import load_config, loads_config_mapping
 from ptz_controller.runtime import LiveState
+from ptz_controller.serial_port import serial_port_choices
 from ptz_controller.web import _handler
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "config" / "config.example.yaml"
+
+
+def _serve(live: LiveState):
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), _handler(live))
+    thread = threading.Thread(target=lambda: httpd.serve_forever(poll_interval=0.2), daemon=True)
+    thread.start()
+    return httpd, httpd.server_address[1]
 
 
 def test_debug_page_saves_yaml_and_center(tmp_path):
@@ -17,14 +25,18 @@ def test_debug_page_saves_yaml_and_center(tmp_path):
     path.write_text(EXAMPLE.read_text(encoding="utf-8"), encoding="utf-8")
     live = LiveState(load_config(path), path)
     live.set_axes({"pan": 400, "tilt": None, "zoom": None}, {"pan": 0.0, "tilt": 0.0, "zoom": 0.0})
-    httpd = ThreadingHTTPServer(("127.0.0.1", 0), _handler(live))
-    thread = threading.Thread(target=lambda: httpd.serve_forever(poll_interval=0.2), daemon=True)
-    thread.start()
-    port = httpd.server_address[1]
+    httpd, port = _serve(live)
     try:
         page = urllib.request.urlopen(f"http://127.0.0.1:{port}/").read().decode()
         assert "Calibrated" in page
         assert "Who owns the output" in page
+        assert "Advanced: edit YAML" in page
+        assert "Save config" in page
+        assert 'id="config-form"' in page
+        ports = json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/api/serial-ports"))
+        match = next(item for item in ports if item["path"] == "/dev/ttyUSB0")
+        if match["available"] is False:
+            assert "unavailable" in match["label"]
         state = json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/api/state"))
         assert state["selected_camera"] == "astra"
         assert state["owns_serial"] is True
@@ -57,3 +69,121 @@ def test_debug_page_saves_yaml_and_center(tmp_path):
     finally:
         httpd.shutdown()
         httpd.server_close()
+
+
+def test_form_save_writes_service_config(tmp_path):
+    path = tmp_path / "config.yaml"
+    path.write_text(EXAMPLE.read_text(encoding="utf-8"), encoding="utf-8")
+    live = LiveState(load_config(path), path)
+    httpd, port = _serve(live)
+    try:
+        mapping = json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/api/config.json"))
+        assert mapping["station"]["serial_owner"] == "pi-1"
+        assert mapping["cameras"][0]["id"] == "astra"
+        mapping["joystick"]["pan"]["deadzone"] = 0.12
+        mapping["joystick"]["pan"]["center"] = 512
+        mapping["joystick"]["tilt"]["code"] = 1
+        mapping["station"]["id"] = "pi-2"
+        mapping["station"]["serial_owner"] = "pi-1"
+        mapping["default_camera"] = "cam2"
+        mapping["serial"][0]["baud"] = 9600
+        mapping["web"]["port"] = 8081
+        mapping["companion"]["timeout_seconds"] = 3
+        mapping["companion"]["actions"]["example"]["column"] = 4
+        mapping["buttons"][0]["code"] = 288
+        mapping["buttons"][0]["camera"] = "astra"
+        original = path.read_text(encoding="utf-8")
+        bad = urllib.request.Request(
+            f"http://127.0.0.1:{port}/api/config.json",
+            data=json.dumps({"joystick": []}).encode(),
+            method="PUT",
+            headers={"Content-Type": "application/json"},
+        )
+        try:
+            urllib.request.urlopen(bad)
+            raise AssertionError("invalid form config was accepted")
+        except urllib.error.HTTPError as exc:
+            assert exc.code == 400
+        assert path.read_text(encoding="utf-8") == original
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{port}/api/config.json",
+            data=json.dumps(mapping).encode(),
+            method="PUT",
+            headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(request) as response:
+            assert response.status == 204
+        saved = load_config(path)
+        assert saved.joystick.pan.deadzone == 0.12
+        assert saved.joystick.pan.center == 512
+        assert saved.joystick.tilt.code == 1
+        assert saved.station is not None
+        assert saved.station.id == "pi-2"
+        assert saved.station.serial_owner == "pi-1"
+        assert saved.default_camera == "cam2"
+        assert saved.cameras[1].baud == 9600
+        assert saved.serial_ports[0].baud == 9600
+        assert "baud" not in mapping["cameras"][1]
+        assert saved.web.port == 8081
+        assert saved.companion.timeout_seconds == 3
+        assert saved.companion.actions["example"].column == 4
+        assert saved.buttons[0].code == 288
+        assert saved.buttons[0].camera == "astra"
+        assert live.get_config().default_camera == "cam2"
+        assert live.get_config().joystick.pan.deadzone == 0.12
+        reloaded = json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/api/config.json"))
+        assert reloaded["station"]["id"] == "pi-2"
+        assert loads_config_mapping(path.read_text(encoding="utf-8"))["web"]["port"] == 8081
+        yaml_text = urllib.request.urlopen(f"http://127.0.0.1:{port}/api/config").read().decode()
+        assert "deadzone: 0.12" in yaml_text
+        assert "serial_owner: pi-1" in yaml_text
+        assert "baud: 9600" in yaml_text
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def test_form_load_normalizes_legacy_camera_baud(tmp_path):
+    path = tmp_path / "config.yaml"
+    path.write_text(
+        """
+joystick:
+  name_contains: panel
+  pan: {code: null, deadzone: 0.08, expo: 0.3}
+  tilt: {code: null, deadzone: 0.08, expo: 0.3}
+  zoom: {code: null, deadzone: 0.1, expo: 0.2}
+cameras:
+  - {id: cam2, protocol: pelco_serial, address: 2, port: /dev/ttyUSB0, baud: 2400}
+""",
+        encoding="utf-8",
+    )
+    live = LiveState(load_config(path), path)
+    httpd, port = _serve(live)
+    try:
+        mapping = json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/api/config.json"))
+        assert mapping["serial"] == [{"port": "/dev/ttyUSB0", "baud": 2400}]
+        assert "baud" not in mapping["cameras"][0]
+        mapping["serial"][0]["baud"] = 9600
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{port}/api/config.json",
+            data=json.dumps(mapping).encode(),
+            method="PUT",
+            headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(request) as response:
+            assert response.status == 204
+        saved = load_config(path)
+        assert saved.cameras[0].baud == 9600
+        assert saved.serial_ports[0].baud == 9600
+        text = path.read_text(encoding="utf-8")
+        assert "baud: 9600" in text
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def test_unplugged_configured_serial_port_stays_listed():
+    choices = serial_port_choices(["/dev/serial/by-id/missing-adapter"])
+    missing = next(item for item in choices if item["path"] == "/dev/serial/by-id/missing-adapter")
+    assert missing["available"] is False
+    assert "unavailable" in str(missing["label"])
