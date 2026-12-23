@@ -90,7 +90,7 @@ def run(config: AppConfig, config_path: str) -> None:
 
     stick = StickOutput(live, submit)
     if owns_serial(config):
-        bank = build_cameras(config.cameras)
+        bank = build_cameras(config.cameras, config.serial_ports)
         bank.start()
         hold = config.station.hold_seconds if config.station is not None else 0.4
         owner = SerialOwner(live.station_id(), Arbiter(hold), bank)
@@ -138,7 +138,7 @@ def run(config: AppConfig, config_path: str) -> None:
             return
         with owner.lock:
             owner.bank.close()
-            owner.bank = build_cameras(new_config.cameras)
+            owner.bank = build_cameras(new_config.cameras, new_config.serial_ports)
             owner.bank.start()
             owner.arbiter.retain(set(owner.bank.devices))
             if new_config.station is not None:

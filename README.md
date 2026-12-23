@@ -84,7 +84,7 @@ The web UI and the station UDP protocol are not authenticated. Keep them on the 
 
 ## Config reference
 
-See `config/config.example.yaml` for the file the image installs. Top-level keys are `joystick`, `cameras`, `default_camera`, `station`, `web`, `companion`, and `buttons`. Copy the same file to every Pi and change `station.id`. The Pi whose `station.id` equals `station.serial_owner` is the one with the USB RS-485 adapter.
+See `config/config.example.yaml` for the file the image installs. Top-level keys are `joystick`, `serial`, `cameras`, `default_camera`, `station`, `web`, `companion`, and `buttons`. Copy the same file to every Pi and change `station.id`. The Pi whose `station.id` equals `station.serial_owner` is the one with the USB RS-485 adapter.
 
 | Key | Meaning |
 | --- | --- |
@@ -92,7 +92,8 @@ See `config/config.example.yaml` for the file the image installs. Top-level keys
 | `joystick.path` | Evdev path. Wins over the name match. |
 | `joystick.repeat_hz` | Repeat rate for held stick motion and held iris/focus. |
 | `joystick.pan` / `tilt` / `zoom` | `code`, `invert`, `center`, `deadzone`, `expo`. `code: null` disables that axis. `center: null` uses the kernel midpoint. |
-| `cameras[]` | `id`, `protocol` (`pelco_serial`, `visca_serial`, `visca_ip`), and either `address` plus serial `port` or VISCA-IP `host` and `port`. Optional speed limits and, for Pelco, `focus_speed`. |
+| `serial[]` | USB serial `port` and `baud`. Baud is set once per port. Cameras that share the port use that rate. |
+| `cameras[]` | `id`, `protocol` (`pelco_serial`, `visca_serial`, `visca_ip`), and either `address` plus serial `port` or VISCA-IP `host` and `port`. Optional speed limits and, for Pelco, `focus_speed`. Older files may still set `baud` on each serial camera; that still loads if every camera on the port agrees. |
 | `default_camera` | Camera selected at startup. Defaults to the first id. |
 | `station.id` | This Pi's name, 1..32 of `A-Z a-z 0-9 . _ -`. |
 | `station.serial_owner` | Id of the Pi that has the USB RS-485 adapter. |
@@ -179,13 +180,13 @@ Example, station `a`, sequence 1, camera `cam`, active, pan `0.5`:
 
 ## Web UI
 
-`http://<pi>:8080/` on the LAN. It shows the raw stick value, the calibrated value, button up/down, the selected camera, and which station owns each camera. The YAML editor is the same file the service loads (`/etc/ptz-controller/config.yaml`). Save validates it and replaces the file atomically, so the edit survives reboot. **Set center from raw** writes `center:` for that axis and leaves the rest of the file, including comments, in place. Joystick, button, deadzone, center, and camera-list edits apply in the running process. Changes to `station` or `web` are saved and take effect on the next restart; the page says so.
+`http://<pi>:8080/` on the LAN. It shows the raw stick value, the calibrated value, button up/down, the selected camera, and which station owns each camera. Configuration is a form for every key the YAML file accepts: joystick name, path, and repeat rate; pan/tilt/zoom code, invert, center, deadzone, and expo; serial ports with one baud per port; cameras and outputs; default camera; station id and serial owner; web bind address; Companion connections and actions; and button bindings for camera select, PTZ actions, and Companion. The serial-port dropdown lists adapters currently plugged into the Pi. A configured port that is unplugged stays in the config and in the dropdown, marked unavailable, and can still be edited. Save validates the form, writes `/etc/ptz-controller/config.yaml` atomically, and the file survives reboot. **Advanced: edit YAML** keeps the raw editor for the same file. YAML save still keeps comments. A form save rewrites the YAML from the fields, so comments are dropped. **Set center from raw** writes `center:` for that axis and leaves the rest of the file, including comments, in place. Joystick, button, deadzone, center, and camera-list edits apply in the running process. Changes to `station` or `web` are saved and take effect on the next restart; the page says so.
 
 The page has no password. The service user `ptz` can write the file because the image installs the directory mode `0770` and the file mode `0660`, group `ptz`, and the unit sets `ReadWritePaths=/etc/ptz-controller` under `ProtectSystem=strict`.
 
 ## Hollyland Astra P1
 
-The primary camera is the Hollyland Astra P1, configured as `visca_ip` on Sony VISCA-over-IP UDP port 52381. That is the protocol Hollyland's joystick guide calls Sony VISCA. The Astra also speaks VISCA and Pelco-D/P on the serial port; use `visca_serial` or `pelco_serial` with the address and baud the camera is set to.
+The primary camera is the Hollyland Astra P1, configured as `visca_ip` on Sony VISCA-over-IP UDP port 52381. That is the protocol Hollyland's joystick guide calls Sony VISCA. The Astra also speaks VISCA and Pelco-D/P on the serial port; use `visca_serial` or `pelco_serial` with the address the camera is set to, and set that port's baud to match the camera.
 
 Auto-tracking can be turned on and off from the camera's IR remote (F3 on, F4 off), from the on-screen menu, and from the camera's own web page. The optional Hollyland joystick uses its F1/F2 keys for tracking. Hollyland's FAQ says that while auto-tracking is on, manual pan and tilt are ignored until tracking is turned off.
 
@@ -380,7 +381,7 @@ Replace `/dev/sdX` with the card. Confirm the device before you run it.
 
 ### Config before first boot
 
-After the card is written, mount the FAT boot volume (often labeled `bootfs`) and copy your YAML to `ptz-controller.yaml` on that volume. On first boot, `ptz-firstboot` installs it to `/etc/ptz-controller/config.yaml` (mode `0660`, group `ptz`) and renames the boot file to `ptz-controller.yaml.installed` so a later edit of `/etc` is kept. You can also edit `/etc/ptz-controller/config.yaml` over SSH, from the debug page, or by restarting the service after a manual edit. Do not commit real addresses or proxy credentials. Do not put a password in the file. The station protocol and the debug page do not use one.
+After the card is written, mount the FAT boot volume (often labeled `bootfs`) and copy your YAML to `ptz-controller.yaml` on that volume. On first boot, `ptz-firstboot` installs it to `/etc/ptz-controller/config.yaml` (mode `0660`, group `ptz`) and renames the boot file to `ptz-controller.yaml.installed` so a later edit of `/etc` is kept. You can also edit `/etc/ptz-controller/config.yaml` over SSH, from the debug page form or advanced YAML mode, or by restarting the service after a manual edit. Do not commit real addresses or proxy credentials. Do not put a password in the file. The station protocol and the debug page do not use one.
 
 The image is 64-bit Lite: Pi 3, 4, 5, and Zero 2 W. It is not a 32-bit image.
 
@@ -401,7 +402,7 @@ The image is 64-bit Lite: Pi 3, 4, 5, and Zero 2 W. It is not a 32-bit image.
 pytest
 ```
 
-Unit tests cover Pelco-D frame bytes (including the manual's worked example), VISCA serial frames, VISCA-over-IP header layout and sequence numbers, button dispatch with fake outputs and a fake HTTP opener, the speed mapper's stop-on-center behavior, center calibration, station packet bytes, last-active arbitration and the hold that keeps a resting stick from cancelling a moving one, a remote packet becoming a Pelco-D frame on the serial owner, two Pelco addresses sharing one serial open, the debug page saving YAML, and `ptz-update` keeping the config, rejecting a bad checksum, and restoring the previous application when the new one fails. No hardware is required.
+Unit tests cover Pelco-D frame bytes (including the manual's worked example), VISCA serial frames, VISCA-over-IP header layout and sequence numbers, button dispatch with fake outputs and a fake HTTP opener, the speed mapper's stop-on-center behavior, center calibration, station packet bytes, last-active arbitration and the hold that keeps a resting stick from cancelling a moving one, a remote packet becoming a Pelco-D frame on the serial owner, two Pelco addresses sharing one serial open, the debug page saving YAML and form config, and `ptz-update` keeping the config, rejecting a bad checksum, and restoring the previous application when the new one fails. No hardware is required.
 
 ## License
 

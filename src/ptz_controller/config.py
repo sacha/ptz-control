@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import yaml
@@ -36,6 +36,12 @@ class JoystickConfig:
     pan: AxisConfig
     tilt: AxisConfig
     zoom: AxisConfig
+
+
+@dataclass(frozen=True)
+class SerialPortConfig:
+    port: str
+    baud: int
 
 
 @dataclass(frozen=True)
@@ -86,6 +92,7 @@ class AppConfig:
     web: WebConfig
     companion: CompanionConfig
     buttons: list[ButtonBinding]
+    serial_ports: tuple[SerialPortConfig, ...] = ()
 
 
 def owns_serial(config: AppConfig) -> bool:
@@ -114,12 +121,22 @@ def loads_config(text: str) -> AppConfig:
         raise ConfigError("config must be a YAML mapping")
     _reject_unknown(
         raw,
-        {"joystick", "cameras", "default_camera", "station", "web", "companion", "buttons"},
+        {
+            "joystick",
+            "serial",
+            "cameras",
+            "default_camera",
+            "station",
+            "web",
+            "companion",
+            "buttons",
+        },
         "config",
     )
     if "joystick" not in raw:
         raise ConfigError("config.joystick is required")
-    cameras = _cameras(raw.get("cameras") or [])
+    declared = _serial_ports(raw.get("serial"))
+    cameras, serial_ports = _cameras(raw.get("cameras") or [], declared)
     ids = {camera.id for camera in cameras}
     default = raw.get("default_camera")
     if default is not None:
@@ -135,6 +152,7 @@ def loads_config(text: str) -> AppConfig:
         web=_web(raw.get("web")),
         companion=companion,
         buttons=_buttons(raw.get("buttons") or [], companion, ids),
+        serial_ports=serial_ports,
     )
 
 
@@ -146,6 +164,75 @@ def save_config_text(path: str | Path, text: str) -> AppConfig:
     temporary.write_text(payload, encoding="utf-8")
     os.replace(temporary, target)
     return config
+
+
+def load_config_mapping(path: str | Path) -> dict:
+    """Return the YAML mapping the form editor uses. Validates the same way as load_config."""
+
+    source = Path(path)
+    try:
+        text = source.read_text(encoding="utf-8")
+    except FileNotFoundError as exc:
+        raise ConfigError(f"config not found: {source}") from exc
+    return loads_config_mapping(text)
+
+
+def loads_config_mapping(text: str) -> dict:
+    loads_config(text)
+    raw = yaml.safe_load(text)
+    if not isinstance(raw, dict):
+        raise ConfigError("config must be a YAML mapping")
+    return raw
+
+
+def form_config_mapping(text: str) -> dict:
+    """YAML mapping shaped for the form: baud lives on serial ports, not cameras."""
+
+    config = loads_config(text)
+    raw = yaml.safe_load(text)
+    if not isinstance(raw, dict):
+        raise ConfigError("config must be a YAML mapping")
+    mapping = dict(raw)
+    mapping["serial"] = [{"port": item.port, "baud": item.baud} for item in config.serial_ports]
+    cameras = []
+    for item in mapping.get("cameras") or []:
+        if not isinstance(item, dict):
+            cameras.append(item)
+            continue
+        camera = dict(item)
+        camera.pop("baud", None)
+        cameras.append(camera)
+    mapping["cameras"] = cameras
+    return mapping
+
+
+def load_form_config_mapping(path: str | Path) -> dict:
+    source = Path(path)
+    try:
+        text = source.read_text(encoding="utf-8")
+    except FileNotFoundError as exc:
+        raise ConfigError(f"config not found: {source}") from exc
+    return form_config_mapping(text)
+
+
+def dump_config_mapping(data: object) -> str:
+    if not isinstance(data, dict):
+        raise ConfigError("config must be a mapping")
+    try:
+        text = yaml.safe_dump(
+            data,
+            sort_keys=False,
+            default_flow_style=False,
+            allow_unicode=True,
+        )
+    except yaml.YAMLError as exc:
+        raise ConfigError(f"config cannot be written as YAML: {exc}") from exc
+    loads_config(text)
+    return text
+
+
+def save_config_mapping(path: str | Path, data: object) -> AppConfig:
+    return save_config_text(path, dump_config_mapping(data))
 
 
 def _joystick(raw: object) -> JoystickConfig:
@@ -192,7 +279,32 @@ def _axis(raw: object, where: str) -> AxisConfig:
     )
 
 
-def _cameras(raw: object) -> list[CameraConfig]:
+def _serial_ports(raw: object) -> list[SerialPortConfig]:
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise ConfigError("serial must be a list of ports")
+    ports: list[SerialPortConfig] = []
+    seen: set[str] = set()
+    for index, item in enumerate(raw):
+        where = f"serial[{index}]"
+        data = _mapping(item, where)
+        _reject_unknown(data, {"port", "baud"}, where)
+        port = _str(data.get("port"), f"{where}.port")
+        if port in seen:
+            raise ConfigError(f"{where} reuses port {port!r}")
+        seen.add(port)
+        if "baud" not in data:
+            raise ConfigError(f"{where}.baud is required")
+        ports.append(
+            SerialPortConfig(port=port, baud=_int(data.get("baud"), f"{where}.baud", minimum=1))
+        )
+    return ports
+
+
+def _cameras(
+    raw: object, declared: list[SerialPortConfig]
+) -> tuple[list[CameraConfig], tuple[SerialPortConfig, ...]]:
     if not isinstance(raw, list):
         raise ConfigError("cameras must be a list")
     cameras: list[CameraConfig] = []
@@ -200,27 +312,37 @@ def _cameras(raw: object) -> list[CameraConfig]:
     serial: dict[str, tuple[str, int]] = {}
     serial_address: set[tuple[str, str, int]] = set()
     ip_targets: set[tuple[str, int]] = set()
+    declared_baud = {item.port: item.baud for item in declared}
+    resolved_ports: list[SerialPortConfig] = list(declared)
+    known_ports = {item.port for item in declared}
+    pending: list[tuple[int, CameraConfig, int | None]] = []
     for index, item in enumerate(raw):
-        camera = _camera(index, item)
+        camera, specified = _camera(index, item)
         if camera.id in seen_ids:
             raise ConfigError(f"cameras[{index}] reuses id {camera.id!r}")
         seen_ids.add(camera.id)
+        pending.append((index, camera, specified))
+    for index, camera, specified in pending:
         if camera.protocol in {"pelco_serial", "visca_serial"}:
             previous = serial.get(camera.serial_port)
             if previous is not None:
-                other_protocol, other_baud = previous
+                other_protocol, _other_baud = previous
                 if other_protocol != camera.protocol:
                     raise ConfigError(
                         f"cameras[{index}] {camera.protocol} and {other_protocol} both use "
                         f"{camera.serial_port}; one protocol per serial port"
                     )
-                if other_baud != camera.baud:
-                    raise ConfigError(
-                        f"cameras[{index}] baud {camera.baud} does not match "
-                        f"{camera.serial_port} already set to {other_baud}"
-                    )
-            else:
+            baud = _resolve_port_baud(index, camera, specified, declared_baud, serial)
+            camera = replace(camera, baud=baud)
+            previous = serial.get(camera.serial_port)
+            if previous is None:
                 serial[camera.serial_port] = (camera.protocol, camera.baud)
+                if camera.serial_port not in known_ports:
+                    resolved_ports.append(
+                        SerialPortConfig(port=camera.serial_port, baud=camera.baud)
+                    )
+                    known_ports.add(camera.serial_port)
+                    declared_baud[camera.serial_port] = camera.baud
             key = (camera.protocol, camera.serial_port, camera.address)
             if key in serial_address:
                 raise ConfigError(
@@ -236,16 +358,42 @@ def _cameras(raw: object) -> list[CameraConfig]:
                 )
             ip_targets.add(target)
         cameras.append(camera)
-    return cameras
+    return cameras, tuple(resolved_ports)
 
 
-def _camera(index: int, raw: object) -> CameraConfig:
+def _resolve_port_baud(
+    index: int,
+    camera: CameraConfig,
+    specified: int | None,
+    declared_baud: dict[str, int],
+    serial: dict[str, tuple[str, int]],
+) -> int:
+    port = camera.serial_port
+    configured = declared_baud.get(port)
+    previous = serial.get(port)
+    if previous is not None:
+        configured = previous[1] if configured is None else configured
+    if specified is not None and configured is not None and specified != configured:
+        raise ConfigError(
+            f"cameras[{index}] baud {specified} does not match {port} already set to {configured}"
+        )
+    if configured is not None:
+        return configured
+    if specified is not None:
+        return specified
+    return camera.baud
+
+
+def _camera(index: int, raw: object) -> tuple[CameraConfig, int | None]:
     where = f"cameras[{index}]"
     data = _mapping(raw, where)
     protocol = _str(data.get("protocol"), f"{where}.protocol")
     if protocol not in {"pelco_serial", "visca_serial", "visca_ip"}:
         raise ConfigError(f"{where}.protocol must be pelco_serial, visca_serial, or visca_ip")
     camera_id = _station_name(data.get("id"), f"{where}.id")
+    specified = None
+    if protocol in {"pelco_serial", "visca_serial"} and "baud" in data:
+        specified = _int(data.get("baud"), f"{where}.baud", minimum=1)
     if protocol == "pelco_serial":
         allowed = {
             "id",
@@ -259,26 +407,29 @@ def _camera(index: int, raw: object) -> CameraConfig:
             "focus_speed",
         }
         _reject_unknown(data, allowed, where)
-        return CameraConfig(
-            id=camera_id,
-            protocol=protocol,
-            address=_int(data.get("address", 1), f"{where}.address", minimum=1, maximum=255),
-            host="",
-            serial_port=_str(data.get("port", "/dev/ttyUSB0"), f"{where}.port"),
-            baud=_int(data.get("baud", 2400), f"{where}.baud", minimum=1),
-            ip_port=0,
-            pan_speed_max=_int(
-                data.get("pan_speed_max", 63), f"{where}.pan_speed_max", minimum=1, maximum=64
+        return (
+            CameraConfig(
+                id=camera_id,
+                protocol=protocol,
+                address=_int(data.get("address", 1), f"{where}.address", minimum=1, maximum=255),
+                host="",
+                serial_port=_str(data.get("port", "/dev/ttyUSB0"), f"{where}.port"),
+                baud=2400 if specified is None else specified,
+                ip_port=0,
+                pan_speed_max=_int(
+                    data.get("pan_speed_max", 63), f"{where}.pan_speed_max", minimum=1, maximum=64
+                ),
+                tilt_speed_max=_int(
+                    data.get("tilt_speed_max", 63), f"{where}.tilt_speed_max", minimum=1, maximum=63
+                ),
+                zoom_speed_max=_int(
+                    data.get("zoom_speed_max", 3), f"{where}.zoom_speed_max", minimum=0, maximum=3
+                ),
+                focus_speed=_int(
+                    data.get("focus_speed", 2), f"{where}.focus_speed", minimum=0, maximum=3
+                ),
             ),
-            tilt_speed_max=_int(
-                data.get("tilt_speed_max", 63), f"{where}.tilt_speed_max", minimum=1, maximum=63
-            ),
-            zoom_speed_max=_int(
-                data.get("zoom_speed_max", 3), f"{where}.zoom_speed_max", minimum=0, maximum=3
-            ),
-            focus_speed=_int(
-                data.get("focus_speed", 2), f"{where}.focus_speed", minimum=0, maximum=3
-            ),
+            specified,
         )
     if protocol == "visca_serial":
         allowed = {
@@ -292,24 +443,30 @@ def _camera(index: int, raw: object) -> CameraConfig:
             "zoom_speed_max",
         }
         _reject_unknown(data, allowed, where)
-        return CameraConfig(
-            id=camera_id,
-            protocol=protocol,
-            address=_int(data.get("address", 1), f"{where}.address", minimum=1, maximum=7),
-            host="",
-            serial_port=_str(data.get("port", "/dev/ttyUSB0"), f"{where}.port"),
-            baud=_int(data.get("baud", 9600), f"{where}.baud", minimum=1),
-            ip_port=0,
-            pan_speed_max=_int(
-                data.get("pan_speed_max", 24), f"{where}.pan_speed_max", minimum=1, maximum=127
+        return (
+            CameraConfig(
+                id=camera_id,
+                protocol=protocol,
+                address=_int(data.get("address", 1), f"{where}.address", minimum=1, maximum=7),
+                host="",
+                serial_port=_str(data.get("port", "/dev/ttyUSB0"), f"{where}.port"),
+                baud=9600 if specified is None else specified,
+                ip_port=0,
+                pan_speed_max=_int(
+                    data.get("pan_speed_max", 24), f"{where}.pan_speed_max", minimum=1, maximum=127
+                ),
+                tilt_speed_max=_int(
+                    data.get("tilt_speed_max", 20),
+                    f"{where}.tilt_speed_max",
+                    minimum=1,
+                    maximum=127,
+                ),
+                zoom_speed_max=_int(
+                    data.get("zoom_speed_max", 7), f"{where}.zoom_speed_max", minimum=0, maximum=7
+                ),
+                focus_speed=0,
             ),
-            tilt_speed_max=_int(
-                data.get("tilt_speed_max", 20), f"{where}.tilt_speed_max", minimum=1, maximum=127
-            ),
-            zoom_speed_max=_int(
-                data.get("zoom_speed_max", 7), f"{where}.zoom_speed_max", minimum=0, maximum=7
-            ),
-            focus_speed=0,
+            specified,
         )
     allowed = {
         "id",
@@ -321,24 +478,27 @@ def _camera(index: int, raw: object) -> CameraConfig:
         "zoom_speed_max",
     }
     _reject_unknown(data, allowed, where)
-    return CameraConfig(
-        id=camera_id,
-        protocol=protocol,
-        address=1,
-        host=_str(data.get("host"), f"{where}.host"),
-        serial_port="",
-        baud=0,
-        ip_port=_int(data.get("port", 52381), f"{where}.port", minimum=1, maximum=65535),
-        pan_speed_max=_int(
-            data.get("pan_speed_max", 24), f"{where}.pan_speed_max", minimum=1, maximum=127
+    return (
+        CameraConfig(
+            id=camera_id,
+            protocol=protocol,
+            address=1,
+            host=_str(data.get("host"), f"{where}.host"),
+            serial_port="",
+            baud=0,
+            ip_port=_int(data.get("port", 52381), f"{where}.port", minimum=1, maximum=65535),
+            pan_speed_max=_int(
+                data.get("pan_speed_max", 24), f"{where}.pan_speed_max", minimum=1, maximum=127
+            ),
+            tilt_speed_max=_int(
+                data.get("tilt_speed_max", 20), f"{where}.tilt_speed_max", minimum=1, maximum=127
+            ),
+            zoom_speed_max=_int(
+                data.get("zoom_speed_max", 7), f"{where}.zoom_speed_max", minimum=0, maximum=7
+            ),
+            focus_speed=0,
         ),
-        tilt_speed_max=_int(
-            data.get("tilt_speed_max", 20), f"{where}.tilt_speed_max", minimum=1, maximum=127
-        ),
-        zoom_speed_max=_int(
-            data.get("zoom_speed_max", 7), f"{where}.zoom_speed_max", minimum=0, maximum=7
-        ),
-        focus_speed=0,
+        None,
     )
 
 

@@ -60,11 +60,17 @@ joystick:
 # /dev/serial/by-id/usb-FTDI_FT232R_USB_UART_<serial>-if00-port0
 # Pelco-D default is 2400 8N1. Many cameras are set to 9600; match the camera.
 # Two protocols cannot share one serial port. Two addresses of one protocol can.
+# Baud is set once per serial port. Older files that still put baud on each
+# camera continue to load.
 #
 # Hollyland Astra P1 is visca_ip on Sony's UDP port 52381. The Astra quick
 # guide does not publish a VISCA, Pelco, or HTTP command for auto-tracking
 # on/off, so this file has no tracking action. 192.0.2.40 is documentation
 # (TEST-NET-1), not a camera on your LAN.
+serial:
+  - port: /dev/ttyUSB0
+    baud: 2400
+
 cameras:
   - id: astra
     protocol: visca_ip
@@ -77,7 +83,6 @@ cameras:
     protocol: pelco_serial
     address: 2
     port: /dev/ttyUSB0
-    baud: 2400
     pan_speed_max: 63
     tilt_speed_max: 63
     zoom_speed_max: 3
