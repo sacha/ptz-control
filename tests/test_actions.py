@@ -100,6 +100,24 @@ def test_companion_press_and_hold_use_location_endpoints():
     ]
 
 
+def test_binding_list_order_does_not_change_dispatch():
+    first = [
+        ButtonBinding("preset", 20, "press", "ptz:preset_recall", preset=4),
+        ButtonBinding("iris", 21, "hold", "ptz:iris_open"),
+    ]
+    second = list(reversed(first))
+    results = []
+    for bindings in (first, second):
+        hub = _Hub()
+        dispatcher = Dispatcher(bindings, hub, _Companion())
+        dispatcher.handle_key(20, 1, now=0)
+        dispatcher.handle_key(21, 1, now=0.1)
+        dispatcher.handle_key(21, 0, now=0.2)
+        results.append(list(hub.calls))
+    assert results[0] == results[1]
+    assert results[0] == [("recall", 4), ("iris", 1), ("iris", 0)]
+
+
 def test_preset_recall_and_iris_hold_and_focus_pulse():
     hub = _Hub()
     dispatcher = Dispatcher(
