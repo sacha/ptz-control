@@ -28,6 +28,7 @@ def test_example_config_loads_with_axes_unset():
     assert config.station.serial_host == "192.0.2.10"
     assert config.station.serial_port == 47000
     assert config.web.port == 8080
+    assert config.web.serial_limit == 50
     assert config.companion.actions["example"].page == 1
     assert config.companion.actions["example"].row == 0
     assert config.companion.actions["example"].column == 2
@@ -340,6 +341,49 @@ cameras:
         encoding="utf-8",
     )
     with pytest.raises(ConfigError, match="one protocol per serial port"):
+        load_config(path)
+
+
+def test_serial_limit_defaults_and_rejects_other_values(tmp_path):
+    path = tmp_path / "config.yaml"
+    path.write_text(
+        """
+joystick:
+  name_contains: panel
+  pan: {code: null, deadzone: 0, expo: 0}
+  tilt: {code: null, deadzone: 0, expo: 0}
+  zoom: {code: null, deadzone: 0, expo: 0}
+""",
+        encoding="utf-8",
+    )
+    assert load_config(path).web.serial_limit == 50
+    for allowed in (10, 25, 50, 100):
+        path.write_text(
+            f"""
+joystick:
+  name_contains: panel
+  pan: {{code: null, deadzone: 0, expo: 0}}
+  tilt: {{code: null, deadzone: 0, expo: 0}}
+  zoom: {{code: null, deadzone: 0, expo: 0}}
+web:
+  serial_limit: {allowed}
+""",
+            encoding="utf-8",
+        )
+        assert load_config(path).web.serial_limit == allowed
+    path.write_text(
+        """
+joystick:
+  name_contains: panel
+  pan: {code: null, deadzone: 0, expo: 0}
+  tilt: {code: null, deadzone: 0, expo: 0}
+  zoom: {code: null, deadzone: 0, expo: 0}
+web:
+  serial_limit: 20
+""",
+        encoding="utf-8",
+    )
+    with pytest.raises(ConfigError, match="serial_limit"):
         load_config(path)
 
 

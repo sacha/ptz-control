@@ -11,6 +11,7 @@ from urllib.parse import urlparse
 from ptz_controller.actions import DISCRETE_PTZ, LENS_DIRECTION, MODIFIER_PTZ, STEP_DIRECTION
 from ptz_controller.companion import ENDPOINTS
 from ptz_controller.config import (
+    SERIAL_LIMITS,
     ConfigError,
     load_form_config_mapping,
     save_config_mapping,
@@ -55,16 +56,18 @@ PAGE = """<!DOCTYPE html>
   .row { margin: 0.25rem 0; }
   .card { border: 1px solid #ddd; padding: 0.5rem 0.7rem; margin: 0.5rem 0; }
   .hidden { display: none; }
-  nav a { margin-right: 1rem; }
+  nav { margin: 0.6rem 0 0.8rem; }
+  nav button.tab { margin: 0 0.4rem 0 0; padding: 0.35rem 0.7rem; }
+  nav button.tab.active { font-weight: 700; border-bottom: 2px solid #333; }
   .mono { font-family: ui-monospace, monospace; font-size: 0.85rem; }
 </style>
 </head>
 <body>
 <h1>PTZ controller</h1>
 <nav>
-  <a href="#joystick">Joystick</a>
-  <a href="#serial">Serial</a>
-  <a href="#config">Config</a>
+  <button type="button" class="tab active" data-tab="joystick">Joystick</button>
+  <button type="button" class="tab" data-tab="serial">Serial</button>
+  <button type="button" class="tab" data-tab="config">Config</button>
 </nav>
 <p class="note">Local network only. This page has no password.</p>
 <p id="role"></p>
@@ -72,6 +75,7 @@ PAGE = """<!DOCTYPE html>
 <p id="restart" class="warn" hidden>Web bind settings changed.
 Restart the service to apply them. The file is already saved.</p>
 <p>Selected camera: <strong id="camera">—</strong></p>
+<div id="tab-joystick" class="tab-panel">
 <h2 id="joystick">Joystick</h2>
 <p class="note">Live stick and button values from this Pi.
 The table updates while you move the controller.</p>
@@ -89,14 +93,24 @@ The table updates while you move the controller.</p>
   <thead><tr><th>Camera</th><th>Station</th><th>Hold ms</th></tr></thead>
   <tbody id="leases"></tbody>
 </table>
+</div>
+<div id="tab-serial" class="tab-panel hidden">
 <h2 id="serial">Serial</h2>
 <p class="note">Bytes on the USB serial port, copied after they are sent and read when
-the port has a reply. Camera control keeps the same open port.</p>
+the port has a reply. Camera control keeps the same open port.
+Only the latest commands are kept, up to the limit below.</p>
+<p>
+  <label>Commands shown
+    <select id="serial-limit"></select>
+  </label>
+</p>
 <p id="serial-role" class="note"></p>
 <table>
   <thead><tr><th>Dir</th><th>Port</th><th>Hex</th><th>Protocol</th><th>Decoded</th></tr></thead>
   <tbody id="serial-log"></tbody>
 </table>
+</div>
+<div id="tab-config" class="tab-panel hidden">
 <h2 id="config">Config</h2>
 <p class="note">Saving writes the same file the service loads,
 <code>/etc/ptz-controller/config.yaml</code>, and keeps it across reboot.
@@ -119,6 +133,7 @@ advanced YAML mode.</p>
     <button id="save-yaml" type="button">Save YAML</button>
     <button id="reload-yaml" type="button">Reload from disk</button>
   </p>
+</div>
 </div>
 <p><span id="msg"></span></p>
 <script>
@@ -182,6 +197,29 @@ function selectInput(options, value) {
   }
   if (value != null) select.value = String(value);
   return select;
+}
+function serialLimitChoices() {
+  return (META.serial_limits || [10, 25, 50, 100]).map(String);
+}
+function fillSerialLimitSelect(select, value) {
+  const current = value == null ? "50" : String(value);
+  select.replaceChildren();
+  for (const option of serialLimitChoices()) {
+    const item = document.createElement("option");
+    item.value = option;
+    item.textContent = option;
+    select.append(item);
+  }
+  select.value = serialLimitChoices().includes(current) ? current : "50";
+}
+function showTab(name) {
+  const allowed = ["joystick", "serial", "config"];
+  const tab = allowed.includes(name) ? name : "joystick";
+  for (const item of allowed) {
+    document.getElementById("tab-" + item).classList.toggle("hidden", item !== tab);
+    document.querySelector('[data-tab="' + item + '"]').classList.toggle("active", item === tab);
+  }
+  if (location.hash !== "#" + tab) history.replaceState(null, "", "#" + tab);
 }
 function serialPortChoices(current) {
   const choices = serialPorts.slice();
@@ -337,6 +375,10 @@ function render() {
 function renderSerial(payload) {
   const role = document.getElementById("serial-role");
   if (!payload) return;
+  const limitSelect = document.getElementById("serial-limit");
+  if (payload.limit != null && document.activeElement !== limitSelect) {
+    fillSerialLimitSelect(limitSelect, payload.limit);
+  }
   role.textContent = payload.owns_serial
     ? "This Pi opens the serial port. Sent frames are listed even when nothing is received."
     : "This Pi does not open the serial port. Watch the serial owner for the byte log.";
@@ -712,7 +754,15 @@ function renderForm() {
   webOn.id = "web-enabled";
   const webHost = textInput(web.host || "0.0.0.0", {id: "web-host"});
   const webPort = numberInput(web.port == null ? 8080 : web.port, {id: "web-port"});
-  webBox.append(field("enabled", webOn), field("host", webHost), field("port", webPort));
+  const serialLimit = document.createElement("select");
+  serialLimit.id = "web-serial-limit";
+  fillSerialLimitSelect(serialLimit, web.serial_limit);
+  webBox.append(
+    field("enabled", webOn),
+    field("host", webHost),
+    field("port", webPort),
+    field("serial commands shown", serialLimit)
+  );
   form.append(webBox);
 
   const companionBox = document.createElement("fieldset");
@@ -862,7 +912,10 @@ function collectForm() {
     web: {
       enabled: document.getElementById("web-enabled").checked,
       host: document.getElementById("web-host").value.trim(),
-      port: parseRequiredNumber(document.getElementById("web-port").value, 8080)
+      port: parseRequiredNumber(document.getElementById("web-port").value, 8080),
+      serial_limit: parseRequiredNumber(
+        document.getElementById("web-serial-limit").value, 50
+      )
     },
     companion: {
       timeout_seconds: parseRequiredNumber(
@@ -951,10 +1004,35 @@ async function loadForm() {
     setMsg(detail + ". Use advanced YAML mode to repair the file.");
     document.getElementById("advanced").checked = true;
     setAdvanced(true);
+    showTab("config");
     return;
   }
   config = await response.json();
   renderForm();
+  const web = (config && config.web) || {};
+  fillSerialLimitSelect(document.getElementById("serial-limit"), web.serial_limit);
+}
+async function saveSerialLimit() {
+  const limit = Number(document.getElementById("serial-limit").value);
+  const response = await fetch("/api/config.json");
+  if (!response.ok) {
+    setMsg("Could not save serial limit");
+    return;
+  }
+  const mapping = await response.json();
+  mapping.web = mapping.web || {};
+  mapping.web.serial_limit = limit;
+  const saved = await fetch("/api/config.json", {
+    method: "PUT",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify(mapping)
+  });
+  setMsg(saved.ok ? "Saved serial limit" : await saved.text());
+  if (saved.ok) {
+    await loadForm();
+    await loadYaml();
+    tick();
+  }
 }
 async function loadYaml() {
   const response = await fetch("/api/config");
@@ -1014,6 +1092,15 @@ document.getElementById("save-form").addEventListener("click", saveForm);
 document.getElementById("reload-form").addEventListener("click", loadForm);
 document.getElementById("save-yaml").addEventListener("click", saveYaml);
 document.getElementById("reload-yaml").addEventListener("click", loadYaml);
+document.getElementById("serial-limit").addEventListener("change", saveSerialLimit);
+for (const button of document.querySelectorAll("nav button.tab")) {
+  button.addEventListener("click", () => showTab(button.dataset.tab));
+}
+window.addEventListener("hashchange", () => {
+  showTab((location.hash || "#joystick").slice(1));
+});
+fillSerialLimitSelect(document.getElementById("serial-limit"), 50);
+showTab((location.hash || "#joystick").slice(1));
 loadForm();
 loadYaml();
 tick();
@@ -1031,6 +1118,7 @@ def page_html() -> str:
         "step_actions": list(STEP_ACTIONS),
         "preset_actions": list(PRESET_ACTIONS),
         "endpoints": list(ENDPOINTS),
+        "serial_limits": list(SERIAL_LIMITS),
     }
     return PAGE.replace("__META__", json.dumps(meta))
 
@@ -1086,10 +1174,13 @@ def _handler(live: LiveState):
                 body = json.dumps(mapping).encode("utf-8")
                 self._send(200, "application/json", body)
             elif path == "/api/serial":
+                limit = live.get_config().web.serial_limit
+                events = live.serial_monitor.snapshot()[-limit:]
                 body = json.dumps(
                     {
                         "owns_serial": live.owns_serial,
-                        "events": live.serial_monitor.snapshot(),
+                        "limit": limit,
+                        "events": events,
                     }
                 ).encode("utf-8")
                 self._send(200, "application/json", body)

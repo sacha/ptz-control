@@ -105,10 +105,14 @@ station:
   hold_seconds: 0.4
 
 # Debug page for the LAN. No password. Do not forward this port.
+# serial_limit is how many latest serial commands the Serial tab shows.
+# Allowed values: 10, 25, 50, or 100. Changing it applies on save.
 web:
   enabled: true
   host: 0.0.0.0
   port: 8080
+  # How many latest serial commands the Serial tab keeps. Allowed: 10, 25, 50, 100.
+  serial_limit: 50
 
 # Companion 5.1 HTTP remote control (not /press/bank, and not /api/v2):
 #   POST /api/location/<page>/<row>/<column>/press

@@ -20,10 +20,24 @@ _VISCA_MAX = 16
 
 
 class SerialMonitor:
-    def __init__(self, limit: int = 200) -> None:
+    def __init__(self, limit: int = 50) -> None:
         self._lock = threading.Lock()
+        self._limit = limit
         self._events: deque[dict] = deque(maxlen=limit)
         self._rx: dict[str, bytearray] = {}
+
+    @property
+    def limit(self) -> int:
+        with self._lock:
+            return self._limit
+
+    def set_limit(self, limit: int) -> None:
+        with self._lock:
+            if limit == self._limit:
+                return
+            kept = list(self._events)[-limit:]
+            self._limit = limit
+            self._events = deque(kept, maxlen=limit)
 
     def note_tx(self, port: str, data: bytes) -> None:
         self._record(port, "tx", data, fresh=True)

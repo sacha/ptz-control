@@ -37,7 +37,7 @@ class LiveState:
         self.selected_camera = initial_camera(config)
         self.leases: list[dict] = []
         self.on_reload = None
-        self.serial_monitor = SerialMonitor()
+        self.serial_monitor = SerialMonitor(limit=config.web.serial_limit)
         self.config_error = config_error
         self.control_enabled = config_error is None
 
@@ -76,6 +76,8 @@ class LiveState:
             ids = [camera.id for camera in config.cameras]
             if self.selected_camera not in ids:
                 self.selected_camera = ids[0] if ids else None
+            serial_limit = config.web.serial_limit
+        self.serial_monitor.set_limit(serial_limit)
 
     def mark_control_started(self, config: AppConfig) -> None:
         with self._lock:

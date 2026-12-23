@@ -30,12 +30,15 @@ def test_debug_page_saves_yaml_and_center(tmp_path):
         page = urllib.request.urlopen(f"http://127.0.0.1:{port}/").read().decode()
         assert "Calibrated" in page
         assert "Who owns the output" in page
-        assert 'href="#joystick"' in page
-        assert 'href="#serial"' in page
+        assert 'data-tab="joystick"' in page
+        assert 'data-tab="serial"' in page
+        assert 'id="tab-serial"' in page
+        assert 'id="serial-limit"' in page
         assert "Joystick" in page
         serial = json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/api/serial"))
         assert serial["owns_serial"] is True
         assert serial["events"] == []
+        assert serial["limit"] == 50
         assert "Advanced: edit YAML" in page
         assert "Save config" in page
         assert 'id="config-form"' in page
@@ -188,6 +191,62 @@ cameras:
         assert saved.serial_ports[0].baud == 9600
         text = path.read_text(encoding="utf-8")
         assert "baud: 9600" in text
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def test_serial_tab_limit_persists_and_keeps_latest_commands(tmp_path):
+    path = tmp_path / "config.yaml"
+    path.write_text(EXAMPLE.read_text(encoding="utf-8"), encoding="utf-8")
+    live = LiveState(load_config(path), path)
+    for index in range(12):
+        live.serial_monitor.note_tx("/dev/ttyUSB0", bytes.fromhex("ff010000000001"))
+        live.serial_monitor.snapshot()[-1]["decoded"] = f"cmd-{index}"
+    httpd, port = _serve(live)
+    try:
+        page = urllib.request.urlopen(f"http://127.0.0.1:{port}/").read().decode()
+        assert 'id="tab-joystick"' in page
+        assert 'id="tab-serial" class="tab-panel hidden"' in page
+        assert 'id="tab-config" class="tab-panel hidden"' in page
+        mapping = json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/api/config.json"))
+        assert mapping["web"]["serial_limit"] == 50
+        serial = json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/api/serial"))
+        assert serial["limit"] == 50
+        assert len(serial["events"]) == 12
+        mapping["web"]["serial_limit"] = 10
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{port}/api/config.json",
+            data=json.dumps(mapping).encode(),
+            method="PUT",
+            headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(request) as response:
+            assert response.status == 204
+        saved = load_config(path)
+        assert saved.web.serial_limit == 10
+        assert live.get_config().web.serial_limit == 10
+        assert live.serial_monitor.limit == 10
+        serial = json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/api/serial"))
+        assert serial["limit"] == 10
+        assert len(serial["events"]) == 10
+        assert serial["events"][0]["decoded"] == "cmd-2"
+        assert serial["events"][-1]["decoded"] == "cmd-11"
+        mapping["web"]["serial_limit"] = 20
+        bad = urllib.request.Request(
+            f"http://127.0.0.1:{port}/api/config.json",
+            data=json.dumps(mapping).encode(),
+            method="PUT",
+            headers={"Content-Type": "application/json"},
+        )
+        try:
+            urllib.request.urlopen(bad)
+            raise AssertionError("invalid serial limit was accepted")
+        except urllib.error.HTTPError as exc:
+            assert exc.code == 400
+        assert load_config(path).web.serial_limit == 10
+        yaml_text = urllib.request.urlopen(f"http://127.0.0.1:{port}/api/config").read().decode()
+        assert "serial_limit: 10" in yaml_text
     finally:
         httpd.shutdown()
         httpd.server_close()

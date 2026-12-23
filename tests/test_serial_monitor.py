@@ -98,6 +98,34 @@ def test_pool_records_tx_and_rx_without_a_second_open(monkeypatch):
     pool.release("/dev/ttyUSB0")
 
 
+def test_monitor_keeps_only_the_latest_commands_up_to_the_limit():
+    monitor = SerialMonitor(limit=10)
+    frame = bytes.fromhex("ff010000000001")
+    for index in range(12):
+        monitor.note_tx("/dev/ttyUSB0", frame)
+        monitor.snapshot()[-1]["decoded"] = f"cmd-{index}"
+    events = monitor.snapshot()
+    assert len(events) == 10
+    assert events[0]["decoded"] == "cmd-2"
+    assert events[-1]["decoded"] == "cmd-11"
+    monitor.set_limit(25)
+    assert monitor.limit == 25
+    assert len(monitor.snapshot()) == 10
+    for index in range(12, 30):
+        monitor.note_tx("/dev/ttyUSB0", frame)
+        monitor.snapshot()[-1]["decoded"] = f"cmd-{index}"
+    events = monitor.snapshot()
+    assert len(events) == 25
+    assert events[0]["decoded"] == "cmd-5"
+    assert events[-1]["decoded"] == "cmd-29"
+    monitor.set_limit(10)
+    events = monitor.snapshot()
+    assert monitor.limit == 10
+    assert len(events) == 10
+    assert events[0]["decoded"] == "cmd-20"
+    assert events[-1]["decoded"] == "cmd-29"
+
+
 def test_monitor_failure_does_not_block_the_write(monkeypatch):
     written = []
 

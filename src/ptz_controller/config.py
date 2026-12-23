@@ -21,6 +21,8 @@ from ptz_controller.companion import ENDPOINTS, CompanionAction, CompanionConnec
 EDGES = {"press", "down", "up", "hold"}
 SERIAL_PROTOCOLS = {"pelco_d", "pelco_p", "visca_serial"}
 PELCO_PROTOCOLS = {"pelco_d", "pelco_p"}
+SERIAL_LIMITS = (10, 25, 50, 100)
+DEFAULT_SERIAL_LIMIT = 50
 
 
 class ConfigError(Exception):
@@ -82,6 +84,7 @@ class WebConfig:
     enabled: bool
     host: str
     port: int
+    serial_limit: int = DEFAULT_SERIAL_LIMIT
 
 
 @dataclass(frozen=True)
@@ -103,7 +106,9 @@ class AppConfig:
     serial_ports: tuple[SerialPortConfig, ...] = ()
 
 
-DEFAULT_WEB = WebConfig(enabled=True, host="0.0.0.0", port=8080)
+DEFAULT_WEB = WebConfig(
+    enabled=True, host="0.0.0.0", port=8080, serial_limit=DEFAULT_SERIAL_LIMIT
+)
 
 _FALLBACK_YAML = """
 joystick:
@@ -150,7 +155,12 @@ def fallback_config(web: WebConfig | None = None) -> AppConfig:
     chosen = DEFAULT_WEB if web is None else web
     return replace(
         config,
-        web=WebConfig(enabled=True, host=chosen.host, port=chosen.port),
+        web=WebConfig(
+            enabled=True,
+            host=chosen.host,
+            port=chosen.port,
+            serial_limit=chosen.serial_limit,
+        ),
     )
 
 
@@ -168,7 +178,12 @@ def peek_web_config(path: str | Path) -> WebConfig:
         parsed = _web(raw.get("web"))
     except ConfigError:
         return DEFAULT_WEB
-    return WebConfig(enabled=True, host=parsed.host, port=parsed.port)
+    return WebConfig(
+        enabled=True,
+        host=parsed.host,
+        port=parsed.port,
+        serial_limit=parsed.serial_limit,
+    )
 
 
 def loads_config(text: str) -> AppConfig:
@@ -262,6 +277,12 @@ def form_config_mapping(text: str) -> dict:
         camera.pop("baud", None)
         cameras.append(camera)
     mapping["cameras"] = cameras
+    web = dict(mapping.get("web") or {})
+    web.setdefault("enabled", config.web.enabled)
+    web.setdefault("host", config.web.host)
+    web.setdefault("port", config.web.port)
+    web["serial_limit"] = config.web.serial_limit
+    mapping["web"] = web
     return mapping
 
 
@@ -596,11 +617,16 @@ def _web(raw: object) -> WebConfig:
     if raw is None:
         raw = {}
     data = _mapping(raw, "web")
-    _reject_unknown(data, {"enabled", "host", "port"}, "web")
+    _reject_unknown(data, {"enabled", "host", "port", "serial_limit"}, "web")
+    serial_limit = data.get("serial_limit", DEFAULT_SERIAL_LIMIT)
+    if isinstance(serial_limit, bool) or serial_limit not in SERIAL_LIMITS:
+        allowed = ", ".join(str(item) for item in SERIAL_LIMITS)
+        raise ConfigError(f"web.serial_limit must be one of {allowed}")
     return WebConfig(
         enabled=_bool(data.get("enabled", True), "web.enabled"),
         host=_str(data.get("host", "0.0.0.0"), "web.host"),
         port=_int(data.get("port", 8080), "web.port", minimum=1, maximum=65535),
+        serial_limit=serial_limit,
     )
 
 
