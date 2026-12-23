@@ -8,6 +8,7 @@ import time
 from ptz_controller.config import CameraConfig, SerialPortConfig
 from ptz_controller.protocols.base import CameraControl, Motion
 from ptz_controller.protocols.pelco_d import PelcoD
+from ptz_controller.protocols.pelco_p import PelcoP
 from ptz_controller.protocols.visca import ViscaSerial
 from ptz_controller.protocols.visca_ip import ViscaIP
 from ptz_controller.serial_monitor import SerialMonitor
@@ -101,8 +102,19 @@ def build_cameras(
     for camera in cameras:
         device: CameraControl
         baud = baud_for.get(camera.serial_port, camera.baud)
-        if camera.protocol == "pelco_serial":
+        if camera.protocol == "pelco_d":
             device = PelcoD(
+                address=camera.address,
+                pool=pool,
+                port=camera.serial_port,
+                baud=baud,
+                pan_speed_max=camera.pan_speed_max,
+                tilt_speed_max=camera.tilt_speed_max,
+                zoom_speed_max=camera.zoom_speed_max,
+                focus_speed=camera.focus_speed,
+            )
+        elif camera.protocol == "pelco_p":
+            device = PelcoP(
                 address=camera.address,
                 pool=pool,
                 port=camera.serial_port,

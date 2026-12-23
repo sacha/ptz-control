@@ -13,6 +13,8 @@ from ptz_controller.actions import DISCRETE_PTZ, LENS_DIRECTION, ButtonBinding
 from ptz_controller.companion import ENDPOINTS, CompanionAction, CompanionConnection
 
 EDGES = {"press", "down", "up", "hold"}
+SERIAL_PROTOCOLS = {"pelco_d", "pelco_p", "visca_serial"}
+PELCO_PROTOCOLS = {"pelco_d", "pelco_p"}
 
 
 class ConfigError(Exception):
@@ -323,7 +325,7 @@ def _cameras(
         seen_ids.add(camera.id)
         pending.append((index, camera, specified))
     for index, camera, specified in pending:
-        if camera.protocol in {"pelco_serial", "visca_serial"}:
+        if camera.protocol in SERIAL_PROTOCOLS:
             previous = serial.get(camera.serial_port)
             if previous is not None:
                 other_protocol, _other_baud = previous
@@ -388,13 +390,15 @@ def _camera(index: int, raw: object) -> tuple[CameraConfig, int | None]:
     where = f"cameras[{index}]"
     data = _mapping(raw, where)
     protocol = _str(data.get("protocol"), f"{where}.protocol")
-    if protocol not in {"pelco_serial", "visca_serial", "visca_ip"}:
-        raise ConfigError(f"{where}.protocol must be pelco_serial, visca_serial, or visca_ip")
+    if protocol not in SERIAL_PROTOCOLS | {"visca_ip"}:
+        raise ConfigError(
+            f"{where}.protocol must be pelco_d, pelco_p, visca_serial, or visca_ip"
+        )
     camera_id = _station_name(data.get("id"), f"{where}.id")
     specified = None
-    if protocol in {"pelco_serial", "visca_serial"} and "baud" in data:
+    if protocol in SERIAL_PROTOCOLS and "baud" in data:
         specified = _int(data.get("baud"), f"{where}.baud", minimum=1)
-    if protocol == "pelco_serial":
+    if protocol in PELCO_PROTOCOLS:
         allowed = {
             "id",
             "protocol",
@@ -407,14 +411,18 @@ def _camera(index: int, raw: object) -> tuple[CameraConfig, int | None]:
             "focus_speed",
         }
         _reject_unknown(data, allowed, where)
+        address_max = 255 if protocol == "pelco_d" else 32
+        default_baud = 2400 if protocol == "pelco_d" else 4800
         return (
             CameraConfig(
                 id=camera_id,
                 protocol=protocol,
-                address=_int(data.get("address", 1), f"{where}.address", minimum=1, maximum=255),
+                address=_int(
+                    data.get("address", 1), f"{where}.address", minimum=1, maximum=address_max
+                ),
                 host="",
                 serial_port=_str(data.get("port", "/dev/ttyUSB0"), f"{where}.port"),
-                baud=2400 if specified is None else specified,
+                baud=default_baud if specified is None else specified,
                 ip_port=0,
                 pan_speed_max=_int(
                     data.get("pan_speed_max", 63), f"{where}.pan_speed_max", minimum=1, maximum=64

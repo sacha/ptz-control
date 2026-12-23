@@ -17,7 +17,7 @@ logger = logging.getLogger(__name__)
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="ptz-controller",
-        description="Drive Pelco-D and VISCA cameras from a USB joystick.",
+        description="Drive Pelco-D, Pelco-P, and VISCA cameras from a USB joystick.",
     )
     parser.add_argument("--version", action="version", version=f"ptz-controller {__version__}")
     parser.add_argument(

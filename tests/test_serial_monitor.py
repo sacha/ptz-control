@@ -4,20 +4,40 @@ from ptz_controller.serial_monitor import SerialMonitor, classify, take_frames
 from ptz_controller.serial_port import SerialPool
 
 
-def test_pelco_and_visca_frames_decode_and_unknown_does_not():
-    pelco = bytes.fromhex("ff0a8890200042")
+def test_pelco_d_pelco_p_and_visca_frames_decode_and_unknown_does_not():
+    pelco_d = bytes.fromhex("ff0a8890200042")
+    pelco_p = bytes.fromhex("a00000042000af2b")
     visca = bytes.fromhex("8101040725ff")
-    assert classify(pelco) == ("pelco_d", "Pelco-D address 10 tilt down 0, focus far")
+    assert classify(pelco_d) == ("pelco_d", "Pelco-D address 10 tilt down 0, focus far")
+    assert classify(pelco_p) == ("pelco_p", "Pelco-P address 1 pan left 32")
     assert classify(visca)[0] == "visca"
     assert "zoom 25" in classify(visca)[1]
     assert classify(b"hello") == ("unknown", "unknown")
+    # 0xA0 is Pelco-P STX, not a VISCA header.
+    assert classify(pelco_p)[0] != "visca"
+    assert classify(pelco_d)[0] != classify(pelco_p)[0]
 
 
-def test_byte_stream_splits_pelco_visca_and_noise():
-    data = bytearray(bytes.fromhex("ff0a8890200042") + b"\x00\x01" + bytes.fromhex("8101040725ff"))
+def test_byte_stream_splits_pelco_d_pelco_p_visca_and_noise():
+    data = bytearray(
+        bytes.fromhex("ff0a8890200042")
+        + b"\x00\x01"
+        + bytes.fromhex("a00000042000af2b")
+        + bytes.fromhex("8101040725ff")
+    )
     frames = take_frames(data)
-    assert [item[0] for item in frames] == ["pelco_d", "unknown", "visca"]
+    assert [item[0] for item in frames] == ["pelco_d", "unknown", "pelco_p", "visca"]
     assert data == bytearray()
+
+
+def test_incomplete_pelco_p_waits_for_the_checksum():
+    buffer = bytearray(bytes.fromhex("a00000042000af"))
+    assert take_frames(buffer) == []
+    assert buffer == bytearray(bytes.fromhex("a00000042000af"))
+    buffer.extend(bytes.fromhex("2b"))
+    frames = take_frames(buffer)
+    assert frames[0][0] == "pelco_p"
+    assert buffer == bytearray()
 
 
 def test_incomplete_visca_waits_for_the_terminator():

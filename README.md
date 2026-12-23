@@ -20,12 +20,13 @@ serial owner: last-active arbiter, per camera
     v
 the selected camera only
     ----> Pelco-D on the owner's USB serial port
+    ----> Pelco-P on that same port, if that camera uses Pelco-P
     ----> VISCA on that same port, if that camera uses VISCA serial
     ----> VISCA over IP (UDP) from the owner
 Companion HTTP stays on the Pi whose button was pressed.
 ```
 
-`CameraControl` in `src/ptz_controller/protocols/base.py` is the extension point. Pelco-D and VISCA implement it. Another protocol is a new class with the same methods, built from a `cameras[]` entry. A command goes to the camera the station has selected, not to every camera. Two stations can move two different cameras at the same time. They cannot both move the same camera: the last one to deflect the stick, hold a lens button, or fire a camera action owns that camera.
+`CameraControl` in `src/ptz_controller/protocols/base.py` is the extension point. Pelco-D, Pelco-P, and VISCA implement it. Another protocol is a new class with the same methods, built from a `cameras[]` entry. A command goes to the camera the station has selected, not to every camera. Two stations can move two different cameras at the same time. They cannot both move the same camera: the last one to deflect the stick, hold a lens button, or fire a camera action owns that camera.
 
 The stick repeat and the button dispatch do not share a transport. Companion calls run on a side thread so a slow HTTP response does not stall pan and tilt.
 
@@ -78,7 +79,7 @@ Logs are structured `level= logger= msg=` on stderr, and the journal when system
 
 The service user is `ptz`, with supplementary groups `dialout` and `input`. `Restart=on-failure` and `RestartSec=2`. A missing joystick or serial device is retried inside the process. A bad config exits 78, and systemd restarts until the file is fixed.
 
-The example lists an Astra P1 at the documentation address `192.0.2.40` (TEST-NET-1) and a Pelco camera on `/dev/ttyUSB0`. A first boot therefore does not move a camera on your LAN. Axis and button codes are null. The file contains no password, token, or adapter serial number.
+The example lists an Astra P1 at the documentation address `192.0.2.40` (TEST-NET-1) and a Pelco-D camera on `/dev/ttyUSB0`. A first boot therefore does not move a camera on your LAN. Axis and button codes are null. The file contains no password, token, or adapter serial number.
 
 The web UI and the station UDP protocol are not authenticated. Keep them on the LAN. Do not forward TCP 8080 or UDP 47000 to the internet. Nothing in the image is a shared secret.
 
@@ -93,7 +94,7 @@ See `config/config.example.yaml` for the file the image installs. Top-level keys
 | `joystick.repeat_hz` | Repeat rate for held stick motion and held iris/focus. |
 | `joystick.pan` / `tilt` / `zoom` | `code`, `invert`, `center`, `deadzone`, `expo`. `code: null` disables that axis. `center: null` uses the kernel midpoint. |
 | `serial[]` | USB serial `port` and `baud`. Baud is set once per port. Cameras that share the port use that rate. |
-| `cameras[]` | `id`, `protocol` (`pelco_serial`, `visca_serial`, `visca_ip`), and either `address` plus serial `port` or VISCA-IP `host` and `port`. Optional speed limits and, for Pelco, `focus_speed`. Older files may still set `baud` on each serial camera; that still loads if every camera on the port agrees. |
+| `cameras[]` | `id`, `protocol` (`pelco_d`, `pelco_p`, `visca_serial`, `visca_ip`), and either `address` plus serial `port` or VISCA-IP `host` and `port`. Optional speed limits and, for Pelco-D and Pelco-P, `focus_speed`. Pelco-D addresses are 1..255. Pelco-P addresses are 1..32. Older files may still set `baud` on each serial camera; that still loads if every camera on the port agrees. |
 | `default_camera` | Camera selected at startup. Defaults to the first id. |
 | `station.id` | This Pi's name, 1..32 of `A-Z a-z 0-9 . _ -`. |
 | `station.serial_owner` | Id of the Pi that has the USB RS-485 adapter. |
@@ -114,14 +115,14 @@ PTZ actions:
 
 | Action | Behavior |
 | --- | --- |
-| `preset_recall`, `preset_store`, `preset_clear` | Require `preset`. Pelco uses 1..255. VISCA sends the byte as given, 0..127. |
+| `preset_recall`, `preset_store`, `preset_clear` | Require `preset`. Pelco-D and Pelco-P use 1..255. VISCA sends the byte as given, 0..127. |
 | `wb_auto` | Auto white balance. |
-| `wb_one_push` | VISCA only. Pelco-D has no standard one-push trigger, so nothing is sent. |
+| `wb_one_push` | VISCA only. Pelco-D and Pelco-P have no standard one-push trigger, so nothing is sent. |
 | `iris_open`, `iris_close`, `focus_far`, `focus_near` | `edge: hold`, or `edge: press` with `pulse_ms`. Stop is sent on release or when the pulse ends. |
-| `iris_auto` | Pelco auto iris, VISCA full auto exposure. |
-| `focus_auto`, `focus_manual`, `focus_one_push` | VISCA. Pelco-D has no standard opcode for these; they are not sent. |
-| `menu_toggle`, `menu_on`, `menu_off` | VISCA menu on/off. Pelco recalls preset 95 (Spectra SET 95), which does not take on/off. |
-| `home` | VISCA pan/tilt home. Pelco "go to zero pan" (extended command data `0x22`), which zeros pan only. |
+| `iris_auto` | Pelco-D and Pelco-P auto iris, VISCA full auto exposure. |
+| `focus_auto`, `focus_manual`, `focus_one_push` | VISCA. Pelco-D and Pelco-P have no standard opcode for these; they are not sent. |
+| `menu_toggle`, `menu_on`, `menu_off` | VISCA menu on/off. Pelco-D and Pelco-P recall preset 95 (Spectra SET 95), which does not take on/off. |
+| `home` | VISCA pan/tilt home. Pelco-D and Pelco-P "go to zero pan" (extended command data `0x22`), which zeros pan only. |
 | `select_camera` | Requires `camera: <id>`. Changes which camera this station sends to. It does not take the other station's camera by itself. |
 
 These are the RM-IP500-style functions the side panel can actually drive: stick for pan, tilt, and zoom, and buttons for preset, white balance, iris, focus, menu, home, and camera select. The RM-IP500's iris, focus, and zoom knobs are not on this panel, so iris and focus are buttons.
@@ -180,13 +181,13 @@ Example, station `a`, sequence 1, camera `cam`, active, pan `0.5`:
 
 ## Web UI
 
-`http://<pi>:8080/` on the LAN. The top of the page links to **Joystick**, **Serial**, and **Config**. Joystick shows the raw stick value, the calibrated value, button up/down, the selected camera, and which station owns each camera, and it keeps updating while the controller moves. Serial lists bytes on the USB serial port as hex, with a Pelco-D or VISCA decode when the bytes match, and `unknown` when they do not. Sent frames are copied after they are written. Replies are read from the same open port when the kernel has data waiting, so monitoring does not open the adapter a second time and does not stop camera control. A Pi that does not own the adapter says so and does not show another station's serial traffic. Configuration is a form for every key the YAML file accepts: joystick name, path, and repeat rate; pan/tilt/zoom code, invert, center, deadzone, and expo; serial ports with one baud per port; cameras and outputs; default camera; station id and serial owner; web bind address; Companion connections and actions; and button bindings for camera select, PTZ actions, and Companion. The serial-port dropdown lists adapters currently plugged into the Pi. A configured port that is unplugged stays in the config and in the dropdown, marked unavailable, and can still be edited. Save validates the form, writes `/etc/ptz-controller/config.yaml` atomically, and the file survives reboot. **Advanced: edit YAML** keeps the raw editor for the same file. YAML save still keeps comments. A form save rewrites the YAML from the fields, so comments are dropped. **Set center from raw** writes `center:` for that axis and leaves the rest of the file, including comments, in place. Joystick, button, deadzone, center, and camera-list edits apply in the running process. Changes to `station` or `web` are saved and take effect on the next restart; the page says so.
+`http://<pi>:8080/` on the LAN. The top of the page links to **Joystick**, **Serial**, and **Config**. Joystick shows the raw stick value, the calibrated value, button up/down, the selected camera, and which station owns each camera, and it keeps updating while the controller moves. Serial lists bytes on the USB serial port as hex, with a Pelco-D, Pelco-P, or VISCA decode when the bytes match, and `unknown` when they do not. Sent frames are copied after they are written. Replies are read from the same open port when the kernel has data waiting, so monitoring does not open the adapter a second time and does not stop camera control. A Pi that does not own the adapter says so and does not show another station's serial traffic. Configuration is a form for every key the YAML file accepts: joystick name, path, and repeat rate; pan/tilt/zoom code, invert, center, deadzone, and expo; serial ports with one baud per port; cameras and outputs; default camera; station id and serial owner; web bind address; Companion connections and actions; and button bindings for camera select, PTZ actions, and Companion. The serial-port dropdown lists adapters currently plugged into the Pi. A configured port that is unplugged stays in the config and in the dropdown, marked unavailable, and can still be edited. Save validates the form, writes `/etc/ptz-controller/config.yaml` atomically, and the file survives reboot. **Advanced: edit YAML** keeps the raw editor for the same file. YAML save still keeps comments. A form save rewrites the YAML from the fields, so comments are dropped. **Set center from raw** writes `center:` for that axis and leaves the rest of the file, including comments, in place. Joystick, button, deadzone, center, and camera-list edits apply in the running process. Changes to `station` or `web` are saved and take effect on the next restart; the page says so.
 
 The page has no password. The service user `ptz` can write the file because the image installs the directory mode `0770` and the file mode `0660`, group `ptz`, and the unit sets `ReadWritePaths=/etc/ptz-controller` under `ProtectSystem=strict`.
 
 ## Hollyland Astra P1
 
-The primary camera is the Hollyland Astra P1, configured as `visca_ip` on Sony VISCA-over-IP UDP port 52381. That is the protocol Hollyland's joystick guide calls Sony VISCA. The Astra also speaks VISCA and Pelco-D/P on the serial port; use `visca_serial` or `pelco_serial` with the address the camera is set to, and set that port's baud to match the camera.
+The primary camera is the Hollyland Astra P1, configured as `visca_ip` on Sony VISCA-over-IP UDP port 52381. That is the protocol Hollyland's joystick guide calls Sony VISCA. The Astra also speaks VISCA and Pelco-D/P on the serial port; use `visca_serial`, `pelco_d`, or `pelco_p` with the address the camera is set to, and set that port's baud to match the camera.
 
 Auto-tracking can be turned on and off from the camera's IR remote (F3 on, F4 off), from the on-screen menu, and from the camera's own web page. The optional Hollyland joystick uses its F1/F2 keys for tracking. Hollyland's FAQ says that while auto-tracking is on, manual pan and tilt are ignored until tracking is turned off.
 
@@ -234,6 +235,40 @@ Extended commands that are actually sent, from that manual and Pelco D Protocol 
 | Auto white balance on | 00 | 33 | 00 | 01 |
 
 Zoom speed is a separate frame, sent when the quantized speed changes, then the standard frame carries the tele/wide bit. The published manual example `FF 0A 88 90 20 00 42` is covered by a unit test. One-push white balance is not in this set and is not invented.
+
+### Pelco-P
+
+8 bytes: `A0 address data1 data2 pan-speed tilt-speed AF checksum`. Checksum is the XOR of the seven bytes from `A0` through `AF`. 8N1. The manual's recommended rate is 4800. The address is zero-indexed: camera 1 is sent as `0x00`. Config `address` is the camera number 1..32.
+
+Standard bits, from the Pelco "P" Protocol:
+
+| Bit | Data 1 | Data 2 |
+| --- | --- | --- |
+| 0 | Focus far | 0 for pan/tilt, 1 for extended |
+| 1 | Focus near | Pan right |
+| 2 | Iris open | Pan left |
+| 3 | Iris close | Tilt up |
+| 4 | | Tilt down |
+| 5 | | Zoom tele |
+| 6 | | Zoom wide |
+| 7 | | 0 |
+
+Focus far is data 1 bit 0. Pelco-D puts focus far on command 2 bit 7. Stop clears the direction bits. Pan speed is at most `0x3F` (or `0x40` turbo if you set `pan_speed_max: 64`). Tilt speed is at most `0x3F`.
+
+Extended commands that are actually sent, from that manual and the extended P-protocol table:
+
+| Function | data1 | data2 | data3 | data4 |
+| --- | --- | --- | --- | --- |
+| Set preset | 00 | 03 | 00 | preset |
+| Clear preset | 00 | 05 | 00 | preset |
+| Go to preset | 00 | 07 | 00 | preset |
+| Go to zero pan | 00 | 07 | 00 | 22 |
+| Set zoom speed | 00 | 25 | 00 | 0..3 |
+| Set focus speed | 00 | 27 | 00 | 0..3 |
+| Auto iris | 00 | 2D | 00 | 00 (auto) |
+| Auto white balance on | 00 | 33 | 00 | 01 |
+
+The published pan-left example `A0 00 00 04 20 00 AF 2B` is covered by a unit test. One-push white balance is not in this set and is not invented. The serial monitor tells Pelco-D (`FF` … sum checksum) apart from Pelco-P (`A0` … `AF` XOR checksum).
 
 ### VISCA serial
 
@@ -390,7 +425,7 @@ The image is 64-bit Lite: Pi 3, 4, 5, and Zero 2 W. It is not a 32-bit image.
 - Which evdev code is pan, tilt, twist, and each button, including the dial's two directions, the stick's mode switch, and the buttons you want for camera 1, camera 2, and so on.
 - The sign of each axis (`invert`) and the resting raw value (`center`), if the stick does not sit on the kernel midpoint. The debug page can write `center` once the stick is plugged in and the axis code is set.
 - The FTDI adapter's `by-id` path, which Pi it is plugged into (`station.serial_owner` and `serial_host`), and the baud and address each camera is actually set to.
-- Whether a given camera honors Pelco zoom speed `0x25`, VISCA speed caps, and FR7's preset numbering.
+- Whether a given camera honors Pelco-D or Pelco-P zoom speed `0x25`, VISCA speed caps, and FR7's preset numbering.
 - Companion reachability from the Pi (HTTP API enabled, page/row/column).
 - A documented Astra P1 command for auto-tracking. The public manuals do not include one, so tracking on/off is still a camera-local control (IR F3/F4, OSD, or the camera's web page). Confirm on the real camera that manual pan and tilt are ignored while tracking is on.
 - The image build itself. The workflow is in the repo and was not executed in this environment.
@@ -402,7 +437,7 @@ The image is 64-bit Lite: Pi 3, 4, 5, and Zero 2 W. It is not a 32-bit image.
 pytest
 ```
 
-Unit tests cover Pelco-D frame bytes (including the manual's worked example), VISCA serial frames, VISCA-over-IP header layout and sequence numbers, button dispatch with fake outputs and a fake HTTP opener, the speed mapper's stop-on-center behavior, center calibration, station packet bytes, last-active arbitration and the hold that keeps a resting stick from cancelling a moving one, a remote packet becoming a Pelco-D frame on the serial owner, two Pelco addresses sharing one serial open, the debug page saving YAML and form config, joystick and serial debug views, Pelco-D and VISCA byte decoding, and `ptz-update` keeping the config, rejecting a bad checksum, and restoring the previous application when the new one fails. No hardware is required.
+Unit tests cover Pelco-D frame bytes (including the manual's worked example), Pelco-P frame bytes (including the published pan-left vector), VISCA serial frames, VISCA-over-IP header layout and sequence numbers, button dispatch with fake outputs and a fake HTTP opener, the speed mapper's stop-on-center behavior, center calibration, station packet bytes, last-active arbitration and the hold that keeps a resting stick from cancelling a moving one, a remote packet becoming a Pelco-D frame on the serial owner, two Pelco-D addresses sharing one serial open, the debug page saving YAML and form config, joystick and serial debug views, Pelco-D, Pelco-P, and VISCA byte decoding, and `ptz-update` keeping the config, rejecting a bad checksum, and restoring the previous application when the new one fails. No hardware is required.
 
 ## License
 

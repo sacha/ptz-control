@@ -159,7 +159,7 @@ joystick:
   tilt: {code: null, deadzone: 0.08, expo: 0.3}
   zoom: {code: null, deadzone: 0.1, expo: 0.2}
 cameras:
-  - {id: cam2, protocol: pelco_serial, address: 2, port: /dev/ttyUSB0, baud: 2400}
+  - {id: cam2, protocol: pelco_d, address: 2, port: /dev/ttyUSB0, baud: 2400}
 """,
         encoding="utf-8",
     )

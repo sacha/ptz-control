@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "ptz-controller"
 version = "0.1.0"
-description = "Headless Raspberry Pi PTZ controller for a USB joystick, Pelco-D, VISCA, and Bitfocus Companion"
+description = "Headless Raspberry Pi PTZ controller for a USB joystick, Pelco-D, Pelco-P, VISCA, and Bitfocus Companion"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
