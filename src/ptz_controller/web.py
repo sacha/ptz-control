@@ -381,7 +381,7 @@ function cameraCard(camera, index) {
   const card = document.createElement("div");
   card.className = "card";
   card.dataset.camera = String(index);
-  const protocol = selectInput(["pelco_serial", "visca_serial", "visca_ip"], camera.protocol);
+  const protocol = selectInput(["pelco_d", "pelco_p", "visca_serial", "visca_ip"], camera.protocol);
   protocol.dataset.field = "protocol";
   const id = textInput(camera.id, {dataset: {field: "id"}});
   const address = numberInput(camera.address, {dataset: {field: "address"}});
@@ -394,7 +394,7 @@ function cameraCard(camera, index) {
   const tilt = numberInput(camera.tilt_speed_max, {dataset: {field: "tilt_speed_max"}});
   const zoom = numberInput(camera.zoom_speed_max, {dataset: {field: "zoom_speed_max"}});
   const focus = numberInput(camera.focus_speed, {dataset: {field: "focus_speed"}});
-  const pelco = camera.protocol === "pelco_serial";
+  const pelco = camera.protocol === "pelco_d" || camera.protocol === "pelco_p";
   card.append(
     field("id", id),
     field("protocol", protocol),
@@ -425,7 +425,7 @@ function cameraCard(camera, index) {
       ensureSerialPort(
         next,
         next.cameras[index].port,
-        protocol.value === "pelco_serial" ? 2400 : 9600
+        protocol.value === "pelco_d" ? 2400 : protocol.value === "pelco_p" ? 4800 : 9600
       );
     }
     config = next;
@@ -808,7 +808,7 @@ function collectForm() {
     } else {
       camera.address = parseRequiredNumber(card.querySelector('[data-field="address"]').value, 1);
       camera.port = card.querySelector('[data-field="port"]').value.trim();
-      if (protocol === "pelco_serial") {
+      if (protocol === "pelco_d" || protocol === "pelco_p") {
         camera.focus_speed = parseOptionalNumber(
           card.querySelector('[data-field="focus_speed"]').value
         );

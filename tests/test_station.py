@@ -140,7 +140,7 @@ def test_udp_owner_replies_with_the_lease_and_writes_serial():
         thread.join(timeout=2)
 
 
-def test_two_pelco_cameras_share_one_serial_open(monkeypatch):
+def test_two_pelco_d_cameras_share_one_serial_open(monkeypatch):
     opened = []
     closed = []
 
@@ -160,8 +160,8 @@ def test_two_pelco_cameras_share_one_serial_open(monkeypatch):
     monkeypatch.setattr("serial.Serial", FakeSerial)
     bank = build_cameras(
         [
-            CameraConfig("a", "pelco_serial", 1, "", "/dev/ttyUSB0", 2400, 0, 63, 63, 3, 2),
-            CameraConfig("b", "pelco_serial", 2, "", "/dev/ttyUSB0", 2400, 0, 63, 63, 3, 2),
+            CameraConfig("a", "pelco_d", 1, "", "/dev/ttyUSB0", 2400, 0, 63, 63, 3, 2),
+            CameraConfig("b", "pelco_d", 2, "", "/dev/ttyUSB0", 2400, 0, 63, 63, 3, 2),
         ]
     )
     bank.start()
@@ -181,7 +181,7 @@ joystick:
   zoom: {code: null, deadzone: 0, expo: 0}
 cameras:
   - {id: astra, protocol: visca_ip, host: 192.0.2.40, port: 52381}
-  - {id: cam2, protocol: pelco_serial, address: 2, port: /dev/ttyUSB0}
+  - {id: cam2, protocol: pelco_d, address: 2, port: /dev/ttyUSB0}
 default_camera: astra
 """
     live = LiveState(loads_config(text), "/tmp/unused-ptz.yaml")
@@ -217,6 +217,6 @@ joystick:
   tilt: {code: null, deadzone: 0, expo: 0}
   zoom: {code: null, deadzone: 0, expo: 0}
 cameras:
-  - {id: cam, protocol: pelco_serial, address: 1, port: /dev/ttyUSB0}
+  - {id: cam, protocol: pelco_d, address: 1, port: /dev/ttyUSB0}
 """
     )

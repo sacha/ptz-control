@@ -2,7 +2,7 @@
 
 Transmitted frames are copied after they are written. Received bytes are read
 from the same open port when the kernel has data waiting. Decoding is
-best-effort: a Pelco-D frame, a VISCA packet, or unknown.
+best-effort: a Pelco-D frame, a Pelco-P frame, a VISCA packet, or unknown.
 """
 
 from __future__ import annotations
@@ -11,8 +11,11 @@ import threading
 import time
 from collections import deque
 
-_PELCO_SYNC = 0xFF
-_PELCO_LEN = 7
+_PELCO_D_SYNC = 0xFF
+_PELCO_D_LEN = 7
+_PELCO_P_STX = 0xA0
+_PELCO_P_ETX = 0xAF
+_PELCO_P_LEN = 8
 _VISCA_MAX = 16
 
 
@@ -70,18 +73,28 @@ def take_frames(buffer: bytearray) -> list[tuple[str, str, bytes]]:
 
     frames: list[tuple[str, str, bytes]] = []
     while buffer:
-        if buffer[0] == _PELCO_SYNC:
-            if len(buffer) < _PELCO_LEN:
+        if buffer[0] == _PELCO_D_SYNC:
+            if len(buffer) < _PELCO_D_LEN:
                 break
-            chunk = bytes(buffer[:_PELCO_LEN])
-            if _pelco_checksum_ok(chunk):
-                del buffer[:_PELCO_LEN]
-                frames.append(("pelco_d", decode_pelco(chunk), chunk))
+            chunk = bytes(buffer[:_PELCO_D_LEN])
+            if _pelco_d_checksum_ok(chunk):
+                del buffer[:_PELCO_D_LEN]
+                frames.append(("pelco_d", decode_pelco_d(chunk), chunk))
+                continue
+            frames.append(("unknown", "unknown", bytes([buffer.pop(0)])))
+            continue
+        if buffer[0] == _PELCO_P_STX:
+            if len(buffer) < _PELCO_P_LEN:
+                break
+            chunk = bytes(buffer[:_PELCO_P_LEN])
+            if _pelco_p_checksum_ok(chunk):
+                del buffer[:_PELCO_P_LEN]
+                frames.append(("pelco_p", decode_pelco_p(chunk), chunk))
                 continue
             frames.append(("unknown", "unknown", bytes([buffer.pop(0)])))
             continue
         if _visca_start(buffer[0]):
-            end = buffer.find(_PELCO_SYNC)
+            end = buffer.find(_PELCO_D_SYNC)
             if end < 2:
                 if len(buffer) >= _VISCA_MAX:
                     chunk = bytes(buffer[:_VISCA_MAX])
@@ -97,7 +110,12 @@ def take_frames(buffer: bytearray) -> list[tuple[str, str, bytes]]:
             frames.append(("visca", decode_visca(chunk), chunk))
             continue
         unknown = bytearray()
-        while buffer and buffer[0] != _PELCO_SYNC and not _visca_start(buffer[0]):
+        while (
+            buffer
+            and buffer[0] != _PELCO_D_SYNC
+            and buffer[0] != _PELCO_P_STX
+            and not _visca_start(buffer[0])
+        ):
             unknown.append(buffer.pop(0))
             if len(unknown) >= _VISCA_MAX:
                 break
@@ -109,18 +127,20 @@ def take_frames(buffer: bytearray) -> list[tuple[str, str, bytes]]:
 def classify(data: bytes) -> tuple[str, str]:
     """Name the protocol of one buffer and return a short decode."""
 
-    if _pelco_checksum_ok(data):
-        return "pelco_d", decode_pelco(data)
+    if _pelco_d_checksum_ok(data):
+        return "pelco_d", decode_pelco_d(data)
+    if _pelco_p_checksum_ok(data):
+        return "pelco_p", decode_pelco_p(data)
     visca_len = 3 <= len(data) <= _VISCA_MAX + 1
     if data and _visca_start(data[0]) and data.endswith(b"\xff") and visca_len:
         return "visca", decode_visca(data)
     return "unknown", "unknown"
 
 
-def decode_pelco(frame: bytes) -> str:
+def decode_pelco_d(frame: bytes) -> str:
     address, cmd1, cmd2, data1, data2 = frame[1], frame[2], frame[3], frame[4], frame[5]
     if cmd1 == 0 and cmd2 in {0x03, 0x05, 0x07, 0x25, 0x27, 0x2D, 0x33}:
-        return _pelco_extended(address, cmd2, data1, data2)
+        return _pelco_extended("Pelco-D", address, cmd2, data1, data2)
     parts: list[str] = []
     if cmd2 & 0x02:
         parts.append(f"pan right {data1}")
@@ -147,6 +167,37 @@ def decode_pelco(frame: bytes) -> str:
     return f"Pelco-D address {address} " + ", ".join(parts)
 
 
+def decode_pelco_p(frame: bytes) -> str:
+    address = frame[1] + 1
+    data1, data2, data3, data4 = frame[2], frame[3], frame[4], frame[5]
+    if data1 == 0 and data2 in {0x03, 0x05, 0x07, 0x25, 0x27, 0x2D, 0x33}:
+        return _pelco_extended("Pelco-P", address, data2, data3, data4)
+    parts: list[str] = []
+    if data2 & 0x02:
+        parts.append(f"pan right {data3}")
+    if data2 & 0x04:
+        parts.append(f"pan left {data3}")
+    if data2 & 0x08:
+        parts.append(f"tilt up {data4}")
+    if data2 & 0x10:
+        parts.append(f"tilt down {data4}")
+    if data2 & 0x20:
+        parts.append("zoom tele")
+    if data2 & 0x40:
+        parts.append("zoom wide")
+    if data1 & 0x01:
+        parts.append("focus far")
+    if data1 & 0x02:
+        parts.append("focus near")
+    if data1 & 0x04:
+        parts.append("iris open")
+    if data1 & 0x08:
+        parts.append("iris close")
+    if not parts:
+        parts.append("stop")
+    return f"Pelco-P address {address} " + ", ".join(parts)
+
+
 def decode_visca(frame: bytes) -> str:
     address = frame[0] & 0x0F
     body = frame[1:-1]
@@ -154,17 +205,26 @@ def decode_visca(frame: bytes) -> str:
     return f"VISCA address {address} {kind}"
 
 
-def _pelco_checksum_ok(frame: bytes) -> bool:
-    if len(frame) != _PELCO_LEN or frame[0] != _PELCO_SYNC:
+def _pelco_d_checksum_ok(frame: bytes) -> bool:
+    if len(frame) != _PELCO_D_LEN or frame[0] != _PELCO_D_SYNC:
         return False
     return (sum(frame[1:6]) & 0xFF) == frame[6]
 
 
+def _pelco_p_checksum_ok(frame: bytes) -> bool:
+    if len(frame) != _PELCO_P_LEN or frame[0] != _PELCO_P_STX or frame[6] != _PELCO_P_ETX:
+        return False
+    check = 0
+    for byte in frame[:7]:
+        check ^= byte
+    return check == frame[7]
+
+
 def _visca_start(byte: int) -> bool:
-    return (byte & 0xF0) in {0x80, 0x90, 0xA0} and (byte & 0x0F) <= 8
+    return (byte & 0xF0) in {0x80, 0x90} and (byte & 0x0F) <= 8
 
 
-def _pelco_extended(address: int, cmd2: int, data1: int, data2: int) -> str:
+def _pelco_extended(label: str, address: int, cmd2: int, data1: int, data2: int) -> str:
     if cmd2 == 0x03:
         text = f"set preset {data2}"
     elif cmd2 == 0x05:
@@ -183,7 +243,7 @@ def _pelco_extended(address: int, cmd2: int, data1: int, data2: int) -> str:
         text = f"auto white balance data {data2}"
     if data1:
         text += f" data1 {data1}"
-    return f"Pelco-D address {address} {text}"
+    return f"{label} address {address} {text}"
 
 
 def _visca_kind(body: bytes) -> str:

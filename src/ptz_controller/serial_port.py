@@ -1,6 +1,6 @@
 """One USB serial port shared by every camera on that bus.
 
-Two Pelco-D addresses on one RS-485 adapter must not open the device twice
+Two Pelco-D or Pelco-P addresses on one RS-485 adapter must not open the device twice
 (the first open is exclusive) and must not interleave bytes of two frames.
 """
 

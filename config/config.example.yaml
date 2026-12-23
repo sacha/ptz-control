@@ -58,13 +58,15 @@ joystick:
 # DTECH DT-5119 (Amazon B076WVFXN8) is an FTDI FT232. Raspberry Pi OS uses
 # ftdi_sio, so the port is /dev/ttyUSB* or, stably,
 # /dev/serial/by-id/usb-FTDI_FT232R_USB_UART_<serial>-if00-port0
-# Pelco-D default is 2400 8N1. Many cameras are set to 9600; match the camera.
+# Pelco-D default is 2400 8N1. Pelco-P default is 4800 8N1. Many cameras are
+# set to 9600; match the camera. Protocol is pelco_d or pelco_p, not a generic
+# Pelco name. Pelco-P addresses are 1..32; the wire byte is address minus 1.
 # Two protocols cannot share one serial port. Two addresses of one protocol can.
 # Baud is set once per serial port. Older files that still put baud on each
 # camera continue to load.
 #
 # Hollyland Astra P1 is visca_ip on Sony's UDP port 52381. The Astra quick
-# guide does not publish a VISCA, Pelco, or HTTP command for auto-tracking
+# guide does not publish a VISCA, Pelco-D, Pelco-P, or HTTP command for auto-tracking
 # on/off, so this file has no tracking action. 192.0.2.40 is documentation
 # (TEST-NET-1), not a camera on your LAN.
 serial:
@@ -80,7 +82,7 @@ cameras:
     tilt_speed_max: 20
     zoom_speed_max: 7
   - id: cam2
-    protocol: pelco_serial
+    protocol: pelco_d
     address: 2
     port: /dev/ttyUSB0
     pan_speed_max: 63

@@ -17,7 +17,7 @@ def test_example_config_loads_with_axes_unset():
     assert [camera.id for camera in config.cameras] == ["astra", "cam2"]
     assert config.cameras[0].protocol == "visca_ip"
     assert config.cameras[0].ip_port == 52381
-    assert config.cameras[1].protocol == "pelco_serial"
+    assert config.cameras[1].protocol == "pelco_d"
     assert config.cameras[1].baud == 2400
     assert config.serial_ports[0].port == "/dev/ttyUSB0"
     assert config.serial_ports[0].baud == 2400
@@ -49,7 +49,7 @@ joystick:
   tilt: {code: 1, invert: false, deadzone: 0.1, expo: 0}
   zoom: {code: 2, invert: false, deadzone: 0.1, expo: 0}
 cameras:
-  - {id: a, protocol: pelco_serial, address: 1, port: /dev/ttyUSB0, baud: 2400}
+  - {id: a, protocol: pelco_d, address: 1, port: /dev/ttyUSB0, baud: 2400}
   - {id: b, protocol: visca_serial, address: 1, port: /dev/ttyUSB0, baud: 9600}
 buttons: []
 """,
@@ -59,7 +59,7 @@ buttons: []
         load_config(path)
 
 
-def test_two_pelco_addresses_can_share_a_port(tmp_path):
+def test_two_pelco_d_addresses_can_share_a_port(tmp_path):
     path = tmp_path / "config.yaml"
     path.write_text(
         """
@@ -69,8 +69,8 @@ joystick:
   tilt: {code: null, deadzone: 0, expo: 0}
   zoom: {code: null, deadzone: 0, expo: 0}
 cameras:
-  - {id: a, protocol: pelco_serial, address: 1, port: /dev/ttyUSB0}
-  - {id: b, protocol: pelco_serial, address: 2, port: /dev/ttyUSB0}
+  - {id: a, protocol: pelco_d, address: 1, port: /dev/ttyUSB0}
+  - {id: b, protocol: pelco_d, address: 2, port: /dev/ttyUSB0}
 station:
   id: pi-2
   serial_owner: pi-1
@@ -129,8 +129,8 @@ joystick:
   tilt: {code: null, deadzone: 0, expo: 0}
   zoom: {code: null, deadzone: 0, expo: 0}
 cameras:
-  - {id: a, protocol: pelco_serial, address: 1, port: /dev/ttyUSB0, baud: 9600}
-  - {id: b, protocol: pelco_serial, address: 2, port: /dev/ttyUSB0, baud: 9600}
+  - {id: a, protocol: pelco_d, address: 1, port: /dev/ttyUSB0, baud: 9600}
+  - {id: b, protocol: pelco_d, address: 2, port: /dev/ttyUSB0, baud: 9600}
 """,
         encoding="utf-8",
     )
@@ -153,8 +153,8 @@ serial:
   - {port: /dev/ttyUSB0, baud: 9600}
   - {port: /dev/ttyUSB1, baud: 2400}
 cameras:
-  - {id: a, protocol: pelco_serial, address: 1, port: /dev/ttyUSB0}
-  - {id: b, protocol: pelco_serial, address: 2, port: /dev/ttyUSB0}
+  - {id: a, protocol: pelco_d, address: 1, port: /dev/ttyUSB0}
+  - {id: b, protocol: pelco_d, address: 2, port: /dev/ttyUSB0}
 """,
         encoding="utf-8",
     )
@@ -178,9 +178,85 @@ joystick:
 serial:
   - {port: /dev/ttyUSB0, baud: 2400}
 cameras:
-  - {id: a, protocol: pelco_serial, address: 1, port: /dev/ttyUSB0, baud: 9600}
+  - {id: a, protocol: pelco_d, address: 1, port: /dev/ttyUSB0, baud: 9600}
 """,
         encoding="utf-8",
     )
     with pytest.raises(ConfigError, match="does not match"):
+        load_config(path)
+
+
+def test_pelco_p_loads_with_default_baud_and_address_limit(tmp_path):
+    path = tmp_path / "config.yaml"
+    path.write_text(
+        """
+joystick:
+  name_contains: panel
+  pan: {code: null, deadzone: 0, expo: 0}
+  tilt: {code: null, deadzone: 0, expo: 0}
+  zoom: {code: null, deadzone: 0, expo: 0}
+cameras:
+  - {id: a, protocol: pelco_p, address: 2, port: /dev/ttyUSB0}
+""",
+        encoding="utf-8",
+    )
+    config = load_config(path)
+    assert config.cameras[0].protocol == "pelco_p"
+    assert config.cameras[0].address == 2
+    assert config.cameras[0].baud == 4800
+    assert config.serial_ports[0].baud == 4800
+
+
+def test_pelco_p_address_must_be_1_to_32(tmp_path):
+    path = tmp_path / "config.yaml"
+    path.write_text(
+        """
+joystick:
+  name_contains: panel
+  pan: {code: null, deadzone: 0, expo: 0}
+  tilt: {code: null, deadzone: 0, expo: 0}
+  zoom: {code: null, deadzone: 0, expo: 0}
+cameras:
+  - {id: a, protocol: pelco_p, address: 33, port: /dev/ttyUSB0}
+""",
+        encoding="utf-8",
+    )
+    with pytest.raises(ConfigError, match="address"):
+        load_config(path)
+
+
+def test_pelco_d_and_pelco_p_cannot_share_a_port(tmp_path):
+    path = tmp_path / "config.yaml"
+    path.write_text(
+        """
+joystick:
+  name_contains: panel
+  pan: {code: null, deadzone: 0, expo: 0}
+  tilt: {code: null, deadzone: 0, expo: 0}
+  zoom: {code: null, deadzone: 0, expo: 0}
+cameras:
+  - {id: a, protocol: pelco_d, address: 1, port: /dev/ttyUSB0, baud: 2400}
+  - {id: b, protocol: pelco_p, address: 1, port: /dev/ttyUSB0, baud: 2400}
+""",
+        encoding="utf-8",
+    )
+    with pytest.raises(ConfigError, match="one protocol per serial port"):
+        load_config(path)
+
+
+def test_generic_pelco_serial_is_not_a_protocol(tmp_path):
+    path = tmp_path / "config.yaml"
+    path.write_text(
+        """
+joystick:
+  name_contains: panel
+  pan: {code: null, deadzone: 0, expo: 0}
+  tilt: {code: null, deadzone: 0, expo: 0}
+  zoom: {code: null, deadzone: 0, expo: 0}
+cameras:
+  - {id: a, protocol: pelco_serial, address: 1, port: /dev/ttyUSB0}
+""",
+        encoding="utf-8",
+    )
+    with pytest.raises(ConfigError, match="pelco_d, pelco_p"):
         load_config(path)
