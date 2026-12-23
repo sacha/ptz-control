@@ -50,16 +50,25 @@ PAGE = """<!DOCTYPE html>
   .row { margin: 0.25rem 0; }
   .card { border: 1px solid #ddd; padding: 0.5rem 0.7rem; margin: 0.5rem 0; }
   .hidden { display: none; }
+  nav a { margin-right: 1rem; }
+  .mono { font-family: ui-monospace, monospace; font-size: 0.85rem; }
 </style>
 </head>
 <body>
 <h1>PTZ controller</h1>
+<nav>
+  <a href="#joystick">Joystick</a>
+  <a href="#serial">Serial</a>
+  <a href="#config">Config</a>
+</nav>
 <p class="note">Local network only. This page has no password.</p>
 <p id="role"></p>
 <p id="restart" class="warn" hidden>Station or web settings changed.
 Restart the service to apply them. The file is already saved.</p>
 <p>Selected camera: <strong id="camera">—</strong></p>
-<h2>Stick</h2>
+<h2 id="joystick">Joystick</h2>
+<p class="note">Live stick and button values from this Pi.
+The table updates while you move the controller.</p>
 <table>
   <thead><tr><th>Axis</th><th>Raw</th><th>Calibrated</th><th>Center</th><th></th></tr></thead>
   <tbody id="axes"></tbody>
@@ -74,7 +83,15 @@ Restart the service to apply them. The file is already saved.</p>
   <thead><tr><th>Camera</th><th>Station</th><th>Hold ms</th></tr></thead>
   <tbody id="leases"></tbody>
 </table>
-<h2>Config</h2>
+<h2 id="serial">Serial</h2>
+<p class="note">Bytes on the USB serial port, copied after they are sent and read when
+the port has a reply. Camera control keeps the same open port.</p>
+<p id="serial-role" class="note"></p>
+<table>
+  <thead><tr><th>Dir</th><th>Port</th><th>Hex</th><th>Protocol</th><th>Decoded</th></tr></thead>
+  <tbody id="serial-log"></tbody>
+</table>
+<h2 id="config">Config</h2>
 <p class="note">Saving writes the same file the service loads,
 <code>/etc/ptz-controller/config.yaml</code>, and keeps it across reboot.
 The form is the normal editor. YAML comments are kept only when you save from
@@ -298,6 +315,32 @@ function render() {
     leases.append(row);
   }
 }
+function renderSerial(payload) {
+  const role = document.getElementById("serial-role");
+  if (!payload) return;
+  role.textContent = payload.owns_serial
+    ? "This Pi opens the serial port. Sent frames are listed even when nothing is received."
+    : "This Pi does not open the serial port. Watch the serial owner for the byte log.";
+  const body = document.getElementById("serial-log");
+  body.replaceChildren();
+  const events = payload.events || [];
+  if (!events.length) {
+    const row = document.createElement("tr");
+    const td = cell("No serial traffic yet.");
+    td.colSpan = 5;
+    row.append(td);
+    body.append(row);
+    return;
+  }
+  for (const event of events.slice().reverse()) {
+    const row = document.createElement("tr");
+    const hex = cell(event.hex);
+    hex.className = "mono";
+    const decoded = cell(event.protocol === "unknown" ? "unknown" : event.decoded);
+    row.append(cell(event.direction), cell(event.port), hex, cell(event.protocol), decoded);
+    body.append(row);
+  }
+}
 async function tick() {
   try {
     const response = await fetch("/api/state");
@@ -305,6 +348,12 @@ async function tick() {
     render();
   } catch (err) {
     setMsg("State unavailable");
+  }
+  try {
+    const response = await fetch("/api/serial");
+    if (response.ok) renderSerial(await response.json());
+  } catch (err) {
+    document.getElementById("serial-role").textContent = "Serial log unavailable";
   }
 }
 function axisFields(name, axis) {
@@ -1005,6 +1054,14 @@ def _handler(live: LiveState):
                     self._send(500, "text/plain; charset=utf-8", str(exc))
                     return
                 body = json.dumps(mapping).encode("utf-8")
+                self._send(200, "application/json", body)
+            elif path == "/api/serial":
+                body = json.dumps(
+                    {
+                        "owns_serial": live.owns_serial,
+                        "events": live.serial_monitor.snapshot(),
+                    }
+                ).encode("utf-8")
                 self._send(200, "application/json", body)
             elif path == "/api/serial-ports":
                 configured = []
