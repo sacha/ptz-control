@@ -6,8 +6,10 @@ live values so the numbers in config.yaml come from this machine.
 
 from __future__ import annotations
 
+import errno
 import os
 import select
+import stat
 from pathlib import Path
 
 from ptz_controller.config import JoystickConfig
@@ -100,7 +102,7 @@ def dump_devices(only_path: str | None = None) -> int:
                         )
                     elif event.type == ecodes.EV_KEY:
                         print(
-                            f"KEY {_code_name(ecodes.KEY, event.code)}({event.code})"
+                            f"KEY {_code_name(_key_names(ecodes), event.code)}({event.code})"
                             f"={event.value} path={device.path}"
                         )
             if not fds:
@@ -117,14 +119,17 @@ def open_joystick(config: JoystickConfig):
     import evdev
 
     if config.path:
-        if not os.path.exists(config.path):
-            raise DeviceNotFound(f"joystick path does not exist: {config.path}")
+        problem = _configured_path_error(config.path)
+        if problem:
+            raise DeviceNotFound(problem)
         try:
             return evdev.InputDevice(config.path)
         except PermissionError as exc:
             raise DeviceNotFound(
                 f"permission denied opening {config.path}; user needs the input group"
             ) from exc
+        except OSError as exc:
+            raise DeviceNotFound(_open_error(config.path, exc)) from exc
 
     if not config.name_contains:
         raise DeviceNotFound("set joystick.path or joystick.name_contains")
@@ -169,23 +174,93 @@ def _print_device(device, by_id: dict[str, str], ecodes) -> None:
     )
     caps = device.capabilities()
     print("axes:")
-    for code in caps.get(ecodes.EV_ABS, []):
-        try:
-            absolute = device.absinfo(code)
-        except OSError as exc:
-            print(f"  {code} {_code_name(ecodes.ABS, code)} unreadable ({exc})")
-            continue
+    for entry in caps.get(ecodes.EV_ABS, []):
+        code, absolute = _abs_capability(entry)
+        if absolute is None:
+            try:
+                absolute = device.absinfo(code)
+            except OSError as exc:
+                print(f"  {code} {_code_name(ecodes.ABS, code)} unreadable ({exc})")
+                continue
         print(
             f"  {code} {_code_name(ecodes.ABS, code)} "
             f"min={absolute.min} max={absolute.max} value={absolute.value} "
             f"flat={absolute.flat} fuzz={absolute.fuzz}"
         )
     print("buttons:")
-    for code in caps.get(ecodes.EV_KEY, []):
-        print(f"  {code} {_code_name(ecodes.KEY, code)}")
+    key_names = _key_names(ecodes)
+    for entry in caps.get(ecodes.EV_KEY, []):
+        code = _capability_code(entry)
+        print(f"  {code} {_code_name(key_names, code)}")
     if not caps.get(ecodes.EV_KEY):
         print("  (none)")
     print()
+
+
+def _configured_path_error(path: str) -> str | None:
+    try:
+        info = os.stat(path)
+    except FileNotFoundError:
+        return f"joystick path does not exist: {path}"
+    except OSError as exc:
+        return f"joystick path cannot be read: {path} ({exc})"
+    if stat.S_ISDIR(info.st_mode):
+        return (
+            f"joystick path is a directory, not an evdev event node: {path}. "
+            "use /dev/input/eventN or a /dev/input/by-id/...-event-joystick link"
+        )
+    resolved = os.path.realpath(path)
+    node = os.path.basename(resolved)
+    if not stat.S_ISCHR(info.st_mode) or not _is_event_node(node):
+        shown = path if resolved == path else f"{path} -> {resolved}"
+        return f"joystick path is not an evdev event node: {shown}"
+    return None
+
+
+def _is_event_node(name: str) -> bool:
+    return name.startswith("event") and name[5:].isdigit()
+
+
+def _open_error(path: str, exc: OSError) -> str:
+    if exc.errno == errno.ENOTTY:
+        return f"joystick path is not an evdev event node: {path} ({exc})"
+    return f"could not open joystick {path}: {exc}"
+
+
+def _capability_code(entry) -> int:
+    """Return the integer event code from a capabilities() list entry.
+
+    Default python-evdev KEY entries are ints. ABS entries are ``(code, AbsInfo)``
+    because ``capabilities()`` defaults to ``absinfo=True``. Verbose mode uses
+    ``(name, code)`` and, for ABS, ``((name, code), AbsInfo)``.
+    """
+    if isinstance(entry, tuple):
+        first = entry[0]
+        if isinstance(first, tuple):
+            return int(first[-1])
+        if isinstance(first, int):
+            return first
+        return int(entry[-1])
+    return int(entry)
+
+
+def _abs_capability(entry) -> tuple[int, object | None]:
+    """Return ``(axis_code, AbsInfo or None)`` from an EV_ABS capabilities() entry."""
+    code = _capability_code(entry)
+    if isinstance(entry, tuple) and len(entry) > 1 and hasattr(entry[1], "min"):
+        return code, entry[1]
+    return code, None
+
+
+def _key_names(ecodes) -> dict:
+    """Joystick buttons are BTN_* codes, which live in bytype[EV_KEY] on this evdev."""
+    bytype = getattr(ecodes, "bytype", None)
+    if isinstance(bytype, dict) and ecodes.EV_KEY in bytype:
+        return bytype[ecodes.EV_KEY]
+    keys = getattr(ecodes, "keys", None)
+    if isinstance(keys, dict):
+        return keys
+    return ecodes.KEY
 
 
 def _code_name(table: dict, code: int) -> str:
