@@ -55,6 +55,12 @@ def test_debug_page_saves_yaml_and_center(tmp_path):
         assert "/api/joysticks" in page
         assert "Scroll wheel Click" in page
         assert "Red button on the stick" in page
+        assert "codeControl" in page
+        assert "mappedPanelControl" in page
+        assert "plain-code" in page
+        assert "Stick ABS_X (blue indicator)" in page
+        assert '"value": "ABS_X"' in page
+        assert '"value": "304"' in page
         joysticks = json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/api/joysticks"))
         assert "choices" in joysticks
         assert joysticks["panel"] is True
@@ -375,6 +381,43 @@ buttons:
         assert labeled["panel"] is True
         match = next(item for item in payload["choices"] if item["path"] == "/dev/input/event4")
         assert match["available"] is False
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def test_form_page_keeps_unknown_joystick_code_fields_and_unmapped_plain_codes(tmp_path):
+    path = tmp_path / "config.yaml"
+    path.write_text(EXAMPLE.read_text(encoding="utf-8"), encoding="utf-8")
+    live = LiveState(load_config(path), path)
+    httpd, port = _serve(live)
+    try:
+        page = urllib.request.urlopen(f"http://127.0.0.1:{port}/").read().decode()
+        assert "if (!joystickPanel)" in page
+        assert "return textInput(value, {dataset: {field: fieldName}});" in page
+        assert "This code is not in the joystick map. Change it in advanced YAML." in page
+        assert "codeFieldText" in page
+        mapping = json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/api/config.json"))
+        mapping["joystick"]["pan"]["code"] = "ABS_X"
+        mapping["joystick"]["pan"]["fine_code"] = 99
+        mapping["buttons"][0]["code"] = 304
+        mapping["buttons"][1]["code"] = 288
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{port}/api/config.json",
+            data=json.dumps(mapping).encode(),
+            method="PUT",
+            headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(request) as response:
+            assert response.status == 204
+        saved = load_config(path)
+        assert saved.joystick.pan.code == 0
+        assert saved.joystick.pan.fine_code == 99
+        assert saved.buttons[0].code == 304
+        assert saved.buttons[1].code == 288
+        reloaded = json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/api/config.json"))
+        assert reloaded["joystick"]["pan"]["fine_code"] == 99
+        assert reloaded["buttons"][1]["code"] == 288
     finally:
         httpd.shutdown()
         httpd.server_close()

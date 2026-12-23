@@ -52,6 +52,8 @@ PAGE = """<!DOCTYPE html>
   button { margin: 0.25rem 0.4rem 0.25rem 0; }
   label { display: inline-block; margin: 0.2rem 0.8rem 0.2rem 0; }
   input[type="text"], input[type="number"], select { min-width: 8rem; }
+  select.code-select { min-width: 16rem; }
+  .plain-code { font-family: ui-monospace, monospace; }
   fieldset { border: 1px solid #ccc; margin: 0.6rem 0; padding: 0.6rem 0.8rem; }
   .warn { background: #fff3cd; padding: 0.5rem 0.7rem; }
   .note { color: #333; }
@@ -152,6 +154,7 @@ let config = null;
 let serialPorts = [];
 let joysticks = [];
 let joystickPanel = false;
+let renderedAsPanel = false;
 let draggedBinding = null;
 function cell(text) {
   const td = document.createElement("td");
@@ -317,6 +320,63 @@ function attachControlLabel(input) {
   input.addEventListener("change", sync);
   sync();
   return hint;
+}
+function panelControls(kind) {
+  const panel = META.panel || {};
+  return kind === "axis" ? (panel.axes || []) : (panel.buttons || []);
+}
+function mappedPanelControl(kind, code) {
+  if (code == null || code === "") return null;
+  const key = String(code).trim();
+  if (!key) return null;
+  for (const item of panelControls(kind)) {
+    if (String(item.value) === key) return item;
+    if (item.code != null && String(item.code) === key) return item;
+    const name = item.name == null ? "" : String(item.name);
+    if (name && (name === key || name.toUpperCase() === key.toUpperCase())) return item;
+  }
+  return null;
+}
+function codeControl(value, fieldName, kind) {
+  if (!joystickPanel) {
+    return textInput(value, {dataset: {field: fieldName}});
+  }
+  if (value != null && value !== "" && !mappedPanelControl(kind, value)) {
+    const plain = document.createElement("span");
+    plain.className = "plain-code";
+    plain.dataset.field = fieldName;
+    plain.dataset.value = String(value);
+    plain.textContent = String(value);
+    plain.title = "This code is not in the joystick map. Change it in advanced YAML.";
+    return plain;
+  }
+  const select = document.createElement("select");
+  select.className = "code-select";
+  select.dataset.field = fieldName;
+  const empty = document.createElement("option");
+  empty.value = "";
+  empty.textContent = "";
+  select.append(empty);
+  const mapped = mappedPanelControl(kind, value);
+  for (const item of panelControls(kind)) {
+    const option = document.createElement("option");
+    option.value = String(item.value);
+    option.textContent = item.label;
+    select.append(option);
+  }
+  select.value = mapped ? String(mapped.value) : "";
+  return select;
+}
+function codeFieldText(el) {
+  if (!el) return "";
+  if (el.tagName === "SPAN") return el.dataset.value || "";
+  return el.value;
+}
+function appendCodeField(parent, label, control) {
+  const wrap = field(label, control);
+  if (control.tagName === "INPUT") wrap.append(attachControlLabel(control));
+  parent.append(wrap);
+  return wrap;
 }
 function joystickChoices(current) {
   const choices = joysticks.slice();
@@ -548,22 +608,16 @@ function axisFields(name, axis) {
   const legend = document.createElement("legend");
   legend.textContent = name;
   box.append(legend);
-  const code = textInput(axis.code, {dataset: {field: "code"}});
-  const fineCode = textInput(axis.fine_code, {dataset: {field: "fine_code"}});
-  const codeHint = attachControlLabel(code);
-  const fineHint = attachControlLabel(fineCode);
+  const code = codeControl(axis.code, "code", "axis");
+  const fineCode = codeControl(axis.fine_code, "fine_code", "axis");
   const invert = checkbox(axis.invert);
   invert.dataset.field = "invert";
   const center = numberInput(axis.center, {dataset: {field: "center"}});
   const deadzone = numberInput(axis.deadzone, {dataset: {field: "deadzone"}, step: "0.01"});
   const expo = numberInput(axis.expo, {dataset: {field: "expo"}, step: "0.01"});
-  const coarseField = field("coarse code", code);
-  coarseField.append(codeHint);
-  const fineField = field("fine code", fineCode);
-  fineField.append(fineHint);
+  appendCodeField(box, "coarse code", code);
+  appendCodeField(box, "fine code", fineCode);
   box.append(
-    coarseField,
-    fineField,
     field("invert", invert),
     field("center", center),
     field("deadzone", deadzone),
@@ -774,8 +828,7 @@ function buttonCard(binding, index) {
   const kind = parts[0] === "companion" ? "companion" : "ptz";
   const target = parts[1] || "home";
   const name = textInput(binding.name, {dataset: {field: "name"}});
-  const code = textInput(binding.code, {dataset: {field: "code"}});
-  const codeHint = attachControlLabel(code);
+  const code = codeControl(binding.code, "code", "button");
   const edge = selectInput(["press", "down", "up", "hold"], binding.edge || "press");
   edge.dataset.field = "edge";
   const kindSelect = selectInput(["ptz", "companion"], kind);
@@ -793,7 +846,7 @@ function buttonCard(binding, index) {
   const pulse = numberInput(binding.pulse_ms, {dataset: {field: "pulse_ms"}});
   const step = numberInput(binding.step, {dataset: {field: "step"}});
   const codeField = field("code", code);
-  codeField.append(codeHint);
+  if (code.tagName === "INPUT") codeField.append(attachControlLabel(code));
   const toolbar = document.createElement("div");
   toolbar.className = "binding-toolbar";
   const handle = document.createElement("button");
@@ -853,6 +906,11 @@ function renderForm() {
   const form = document.getElementById("config-form");
   form.replaceChildren();
   const joystick = config.joystick || {};
+  joystickPanel = selectedJoystickIsPanel(
+    joystick.path || "",
+    joystick.name_contains || ""
+  );
+  renderedAsPanel = joystickPanel;
   const station = config.station;
   const web = config.web || {};
   const companion = config.companion || {connections: {}, actions: {}};
@@ -879,12 +937,29 @@ function renderForm() {
   joy.append(panelNote);
   function syncPanelUi() {
     refreshJoystickPanelFlag();
+    if (joystickPanel !== renderedAsPanel) {
+      const nameEl = document.getElementById("joy-name");
+      const keepName = document.activeElement === nameEl;
+      const caret = keepName && nameEl ? nameEl.selectionStart : null;
+      config = collectForm();
+      renderForm();
+      if (keepName) {
+        const again = document.getElementById("joy-name");
+        if (again) {
+          again.focus();
+          if (caret != null) again.setSelectionRange(caret, caret);
+        }
+      }
+      return;
+    }
     const show = joystickPanel;
     panelNote.hidden = !show;
     if (show && META.panel) {
       const right = META.panel.right_button || {};
-      panelNote.textContent = (META.panel.name || "Side panel") + " controls are labeled "
-        + "next to matching codes. " + (right.note || "");
+      panelNote.textContent = (META.panel.name || "Side panel")
+        + " axis and button codes are chosen from the mapped control names. "
+        + "A code that is not in that map stays as a plain value; change it in advanced YAML. "
+        + (right.note || "");
     } else {
       panelNote.textContent = "";
     }
@@ -1109,8 +1184,8 @@ function renderForm() {
   }
 }
 function collectAxis(box) {
-  const code = parseCode(box.querySelector('[data-field="code"]').value);
-  const fineCode = parseCode(box.querySelector('[data-field="fine_code"]').value);
+  const code = parseCode(codeFieldText(box.querySelector('[data-field="code"]')));
+  const fineCode = parseCode(codeFieldText(box.querySelector('[data-field="fine_code"]')));
   const invert = box.querySelector('[data-field="invert"]').checked;
   const center = parseOptionalNumber(box.querySelector('[data-field="center"]').value);
   const deadzone = parseRequiredNumber(box.querySelector('[data-field="deadzone"]').value, 0.08);
@@ -1237,7 +1312,7 @@ function collectForm() {
       : card.querySelector('[data-field="ptz_target"]').value;
     const binding = {
       name: card.querySelector('[data-field="name"]').value.trim(),
-      code: parseCode(card.querySelector('[data-field="code"]').value),
+      code: parseCode(codeFieldText(card.querySelector('[data-field="code"]'))),
       edge: card.querySelector('[data-field="edge"]').value,
       action: kind + ":" + target
     };

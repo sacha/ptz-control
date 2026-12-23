@@ -68,14 +68,52 @@ def panel_code_labels() -> dict[str, str]:
     return labels
 
 
+def panel_form_controls() -> dict[str, list[dict[str, Any]]]:
+    """Axis and button choices for the config form, named from the mapping file."""
+
+    mapping = load_panel_mapping()
+    axes: list[dict[str, Any]] = []
+    for item in mapping.get("axes") or []:
+        axis_name = item.get("name")
+        code = item.get("code")
+        indicator = item.get("indicator")
+        control = item.get("control") or "Stick"
+        if not isinstance(axis_name, str) or not axis_name:
+            continue
+        if indicator:
+            label = f"{control} {axis_name} ({indicator} indicator)"
+        else:
+            label = str(control)
+        axes.append(
+            {
+                "value": axis_name,
+                "code": code if isinstance(code, int) and not isinstance(code, bool) else None,
+                "name": axis_name,
+                "label": label,
+            }
+        )
+    buttons: list[dict[str, Any]] = []
+    for item in mapping.get("scroll_wheel") or []:
+        _append_button_choice(buttons, item.get("code"), f"Scroll wheel {item.get('control')}")
+    for item in mapping.get("stick") or []:
+        _append_button_choice(buttons, item.get("code"), str(item.get("control") or ""))
+    for item in mapping.get("buttons") or []:
+        label = item.get("label")
+        _append_button_choice(buttons, item.get("code"), f"Button {label}")
+    return {"axes": axes, "buttons": buttons}
+
+
 def panel_gui_payload() -> dict[str, Any]:
     mapping = load_panel_mapping()
     right = mapping.get("right_button") or {}
+    controls = panel_form_controls()
     return {
         "name": mapping.get("name"),
         "device_name": mapping.get("device_name") or PANEL_DEVICE_NAME,
         "usb_id": f"{PANEL_USB_VENDOR:04x}:{PANEL_USB_PRODUCT:04x}",
         "labels": panel_code_labels(),
+        "axes": controls["axes"],
+        "buttons": controls["buttons"],
         "right_button": {
             "code": right.get("code"),
             "note": right.get("note"),
@@ -84,6 +122,12 @@ def panel_gui_payload() -> dict[str, Any]:
         },
         "notes": list(mapping.get("notes") or []),
     }
+
+
+def _append_button_choice(buttons: list[dict[str, Any]], code: object, text: str) -> None:
+    if not text or not isinstance(code, int) or isinstance(code, bool):
+        return
+    buttons.append({"value": str(code), "code": code, "name": None, "label": text})
 
 
 def _store_label(
