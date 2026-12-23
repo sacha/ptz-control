@@ -36,6 +36,9 @@ def test_example_config_loads_with_axes_unset():
     assert any(binding.camera == "astra" for binding in selected)
     assert any(binding.action == "ptz:wb_one_push" for binding in config.buttons)
     assert any(binding.action == "companion:example" for binding in config.buttons)
+    save = next(binding for binding in config.buttons if binding.action == "ptz:preset_save")
+    assert save.preset is None
+    assert save.edge == "hold"
 
 
 def test_two_serial_protocols_cannot_share_a_port(tmp_path):
@@ -83,6 +86,45 @@ station:
     assert config.station is not None
     assert config.station.id != config.station.serial_owner
     assert [camera.address for camera in config.cameras] == [1, 2]
+
+
+def test_preset_save_rejects_a_preset_number(tmp_path):
+    path = tmp_path / "config.yaml"
+    path.write_text(
+        """
+joystick:
+  name_contains: panel
+  pan: {code: null, deadzone: 0, expo: 0}
+  tilt: {code: null, deadzone: 0, expo: 0}
+  zoom: {code: null, deadzone: 0, expo: 0}
+buttons:
+  - {name: save, code: null, edge: hold, action: ptz:preset_save, preset: 1}
+""",
+        encoding="utf-8",
+    )
+    with pytest.raises(ConfigError, match="does not take preset"):
+        load_config(path)
+
+
+def test_preset_save_loads_without_a_preset_number(tmp_path):
+    path = tmp_path / "config.yaml"
+    path.write_text(
+        """
+joystick:
+  name_contains: panel
+  pan: {code: null, deadzone: 0, expo: 0}
+  tilt: {code: null, deadzone: 0, expo: 0}
+  zoom: {code: null, deadzone: 0, expo: 0}
+buttons:
+  - {name: save, code: 40, edge: hold, action: ptz:preset_save}
+  - {name: recall, code: 41, edge: press, action: ptz:preset_recall, preset: 1}
+""",
+        encoding="utf-8",
+    )
+    config = load_config(path)
+    assert config.buttons[0].action == "ptz:preset_save"
+    assert config.buttons[0].preset is None
+    assert config.buttons[1].preset == 1
 
 
 def test_tracking_is_not_a_known_action(tmp_path):

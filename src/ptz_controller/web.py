@@ -8,7 +8,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
 
-from ptz_controller.actions import DISCRETE_PTZ, LENS_DIRECTION
+from ptz_controller.actions import DISCRETE_PTZ, LENS_DIRECTION, MODIFIER_PTZ
 from ptz_controller.companion import ENDPOINTS
 from ptz_controller.config import (
     ConfigError,
@@ -22,7 +22,9 @@ from ptz_controller.serial_port import serial_port_choices
 
 logger = logging.getLogger(__name__)
 
-PTZ_ACTIONS = tuple(sorted(set(LENS_DIRECTION) | DISCRETE_PTZ | {"select_camera"}))
+PTZ_ACTIONS = tuple(
+    sorted(set(LENS_DIRECTION) | DISCRETE_PTZ | MODIFIER_PTZ | {"select_camera"})
+)
 LENS_ACTIONS = tuple(sorted(LENS_DIRECTION))
 PRESET_ACTIONS = ("preset_clear", "preset_recall", "preset_store")
 

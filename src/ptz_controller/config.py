@@ -9,7 +9,7 @@ from pathlib import Path
 
 import yaml
 
-from ptz_controller.actions import DISCRETE_PTZ, LENS_DIRECTION, ButtonBinding
+from ptz_controller.actions import DISCRETE_PTZ, LENS_DIRECTION, MODIFIER_PTZ, ButtonBinding
 from ptz_controller.companion import ENDPOINTS, CompanionAction, CompanionConnection
 
 EDGES = {"press", "down", "up", "hold"}
@@ -733,6 +733,12 @@ def _check_ptz_binding(
         return
     if camera is not None:
         raise ConfigError(f"{where} does not take camera")
+    if target in MODIFIER_PTZ:
+        if preset is not None:
+            raise ConfigError(f"{where} {target} does not take preset")
+        if pulse is not None:
+            raise ConfigError(f"{where} {target} does not take pulse_ms")
+        return
     if target in LENS_DIRECTION:
         if preset is not None:
             raise ConfigError(f"{where} does not take preset")
@@ -747,7 +753,9 @@ def _check_ptz_binding(
             raise ConfigError(f"{where} hold bindings must not set pulse_ms")
         return
     if target not in DISCRETE_PTZ:
-        known = ", ".join(sorted(set(LENS_DIRECTION) | DISCRETE_PTZ | {"select_camera"}))
+        known = ", ".join(
+            sorted(set(LENS_DIRECTION) | DISCRETE_PTZ | MODIFIER_PTZ | {"select_camera"})
+        )
         raise ConfigError(f"{where} unknown ptz action {target!r}; known: {known}")
     if edge == "hold":
         raise ConfigError(f"{where} {target} is a one-shot; use edge press, down, or up")

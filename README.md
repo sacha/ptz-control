@@ -116,6 +116,7 @@ PTZ actions:
 | Action | Behavior |
 | --- | --- |
 | `preset_recall`, `preset_store`, `preset_clear` | Require `preset`. Pelco-D and Pelco-P use 1..255. VISCA sends the byte as given, 0..127. |
+| `preset_save` | Modifier only. Does not take `preset`. While held, a `preset_recall` press stores that same preset through the existing store path. Press or release of the save button sends no camera command. |
 | `wb_auto` | Auto white balance. |
 | `wb_one_push` | VISCA only. Pelco-D and Pelco-P have no standard one-push trigger, so nothing is sent. |
 | `iris_open`, `iris_close`, `focus_far`, `focus_near` | `edge: hold`, or `edge: press` with `pulse_ms`. Stop is sent on release or when the pulse ends. |
