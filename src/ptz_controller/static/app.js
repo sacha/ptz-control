@@ -1,0 +1,1387 @@
+const META = window.PTZ_META;
+let state = null;
+let config = null;
+let serialPorts = [];
+let joysticks = [];
+let joystickPanel = false;
+let renderedAsPanel = false;
+let draggedBinding = null;
+let dragGhost = null;
+let dragPlaceholder = null;
+let dragOffsetX = 0;
+let dragOffsetY = 0;
+let dragPointerId = null;
+function cell(text) {
+  const td = document.createElement("td");
+  td.textContent = text == null ? "" : String(text);
+  return td;
+}
+function setMsg(text) {
+  document.getElementById("msg").textContent = text;
+}
+function field(label, input) {
+  const wrap = document.createElement("label");
+  wrap.append(label + " ", input);
+  return wrap;
+}
+function applyAttrs(input, attrs) {
+  if (!attrs) return;
+  for (const [key, value] of Object.entries(attrs)) {
+    if (key === "dataset" && value && typeof value === "object") {
+      for (const [dataKey, dataValue] of Object.entries(value)) {
+        input.dataset[dataKey] = dataValue;
+      }
+    } else {
+      input[key] = value;
+    }
+  }
+}
+function textInput(value, attrs) {
+  const input = document.createElement("input");
+  input.type = "text";
+  input.value = value == null ? "" : String(value);
+  applyAttrs(input, attrs);
+  return input;
+}
+function numberInput(value, attrs) {
+  const input = document.createElement("input");
+  input.type = "number";
+  input.step = "any";
+  if (value != null && value !== "") input.value = String(value);
+  applyAttrs(input, attrs);
+  return input;
+}
+function checkbox(checked) {
+  const input = document.createElement("input");
+  input.type = "checkbox";
+  input.checked = !!checked;
+  return input;
+}
+function selectInput(options, value) {
+  const select = document.createElement("select");
+  for (const option of options) {
+    const item = document.createElement("option");
+    item.value = option;
+    item.textContent = option;
+    select.append(item);
+  }
+  if (value != null) select.value = String(value);
+  return select;
+}
+function serialLimitChoices() {
+  return (META.serial_limits || [10, 25, 50, 100]).map(String);
+}
+function fillSerialLimitSelect(select, value) {
+  const current = value == null ? "50" : String(value);
+  select.replaceChildren();
+  for (const option of serialLimitChoices()) {
+    const item = document.createElement("option");
+    item.value = option;
+    item.textContent = option;
+    select.append(item);
+  }
+  select.value = serialLimitChoices().includes(current) ? current : "50";
+}
+function showTab(name) {
+  const allowed = ["joystick", "serial", "config"];
+  const tab = allowed.includes(name) ? name : "joystick";
+  for (const item of allowed) {
+    document.getElementById("tab-" + item).classList.toggle("hidden", item !== tab);
+    document.querySelector('[data-tab="' + item + '"]').classList.toggle("active", item === tab);
+  }
+  if (location.hash !== "#" + tab) history.replaceState(null, "", "#" + tab);
+}
+function serialPortChoices(current) {
+  const choices = serialPorts.slice();
+  const seen = new Set();
+  const available = new Set();
+  for (const item of choices) {
+    seen.add(item.path);
+    if (item.available !== false) available.add(item.path);
+    if (item.target) {
+      seen.add(item.target);
+      available.add(item.target);
+    }
+  }
+  if (current && !seen.has(current)) {
+    choices.push({
+      path: current,
+      label: available.has(current) ? current : current + " (unavailable)",
+      available: available.has(current)
+    });
+  } else if (current && !choices.some(item => item.path === current)) {
+    choices.push({
+      path: current,
+      label: available.has(current) ? current : current + " (unavailable)",
+      available: available.has(current)
+    });
+  }
+  return choices;
+}
+function controlLabel(code) {
+  if (!joystickPanel || code == null || code === "") return "";
+  const labels = (META.panel && META.panel.labels) || {};
+  const key = String(code).trim();
+  return labels[key] || labels[key.toUpperCase()] || "";
+}
+function codeWithLabel(code, panel) {
+  const show = panel == null ? joystickPanel : panel;
+  const labels = (META.panel && META.panel.labels) || {};
+  const key = code == null ? "" : String(code).trim();
+  const label = show && key ? (labels[key] || labels[key.toUpperCase()] || "") : "";
+  if (code == null || code === "") return "";
+  return label ? String(code) + " — " + label : String(code);
+}
+function liveControlLabel(code, panel) {
+  if (!panel || code == null || code === "") return "";
+  const labels = (META.panel && META.panel.labels) || {};
+  const key = String(code).trim();
+  return labels[key] || labels[key.toUpperCase()] || "";
+}
+function selectedJoystickIsPanel(path, nameContains) {
+  const current = path || "";
+  const needle = String(nameContains || "").trim().toLowerCase();
+  const known = String((META.panel && META.panel.device_name) || "").toLowerCase();
+  if (current) {
+    const match = joysticks.find(item => item.path === current || item.target === current);
+    if (match && match.available !== false) return !!match.panel;
+    if (match && match.panel) return true;
+    return !!needle && !!known && known.includes(needle);
+  }
+  if (!needle) return false;
+  const named = joysticks.filter(item => {
+    const name = String(item.name || "").toLowerCase();
+    return item.available !== false && name.includes(needle);
+  });
+  if (named.length) return named.some(item => item.panel);
+  return !!known && known.includes(needle);
+}
+function refreshJoystickPanelFlag() {
+  const pathEl = document.getElementById("joy-path");
+  const nameEl = document.getElementById("joy-name");
+  joystickPanel = selectedJoystickIsPanel(
+    pathEl ? pathEl.value : ((config && config.joystick && config.joystick.path) || ""),
+    nameEl ? nameEl.value : ((config && config.joystick && config.joystick.name_contains) || "")
+  );
+}
+function attachControlLabel(input) {
+  const hint = document.createElement("span");
+  hint.className = "control-label";
+  hint.dataset.forCode = "1";
+  const sync = () => {
+    hint.textContent = controlLabel(input.value);
+  };
+  input.addEventListener("input", sync);
+  input.addEventListener("change", sync);
+  sync();
+  return hint;
+}
+function panelControls(kind) {
+  const panel = META.panel || {};
+  return kind === "axis" ? (panel.axes || []) : (panel.buttons || []);
+}
+function mappedPanelControl(kind, code) {
+  if (code == null || code === "") return null;
+  const key = String(code).trim();
+  if (!key) return null;
+  for (const item of panelControls(kind)) {
+    if (String(item.value) === key) return item;
+    if (item.code != null && String(item.code) === key) return item;
+    const name = item.name == null ? "" : String(item.name);
+    if (name && (name === key || name.toUpperCase() === key.toUpperCase())) return item;
+  }
+  return null;
+}
+function codeControl(value, fieldName, kind) {
+  if (!joystickPanel) {
+    return textInput(value, {dataset: {field: fieldName}});
+  }
+  if (value != null && value !== "" && !mappedPanelControl(kind, value)) {
+    const plain = document.createElement("span");
+    plain.className = "plain-code";
+    plain.dataset.field = fieldName;
+    plain.dataset.value = String(value);
+    plain.textContent = String(value);
+    plain.title = "This code is not in the joystick map. Change it in advanced YAML.";
+    return plain;
+  }
+  const select = document.createElement("select");
+  select.className = "code-select";
+  select.dataset.field = fieldName;
+  const empty = document.createElement("option");
+  empty.value = "";
+  empty.textContent = "";
+  select.append(empty);
+  const mapped = mappedPanelControl(kind, value);
+  for (const item of panelControls(kind)) {
+    const option = document.createElement("option");
+    option.value = String(item.value);
+    option.textContent = item.label;
+    select.append(option);
+  }
+  select.value = mapped ? String(mapped.value) : "";
+  return select;
+}
+function codeFieldText(el) {
+  if (!el) return "";
+  if (el.tagName === "SPAN") return el.dataset.value || "";
+  return el.value;
+}
+function appendCodeField(parent, label, control) {
+  const wrap = field(label, control);
+  if (control.tagName === "INPUT") wrap.append(attachControlLabel(control));
+  parent.append(wrap);
+  return wrap;
+}
+function joystickChoices(current) {
+  const choices = joysticks.slice();
+  const seen = new Set();
+  const available = new Set();
+  for (const item of choices) {
+    seen.add(item.path);
+    if (item.available !== false) available.add(item.path);
+    if (item.target) {
+      seen.add(item.target);
+      available.add(item.target);
+    }
+  }
+  if (current && !seen.has(current)) {
+    choices.push({
+      path: current,
+      label: current + " (unavailable)",
+      available: false,
+      panel: false
+    });
+  } else if (current && !choices.some(item => item.path === current)) {
+    choices.push({
+      path: current,
+      label: available.has(current) ? current : current + " (unavailable)",
+      available: available.has(current),
+      panel: false
+    });
+  }
+  return choices;
+}
+function joystickSelect(current) {
+  const select = document.createElement("select");
+  select.id = "joy-path";
+  const empty = document.createElement("option");
+  empty.value = "";
+  empty.textContent = "Match by name";
+  select.append(empty);
+  const choices = joystickChoices(current);
+  for (const choice of choices) {
+    const item = document.createElement("option");
+    item.value = choice.path;
+    item.textContent = choice.available === false
+      ? ((choice.name ? choice.name + " — " : "") + choice.path + " (unavailable)")
+      : (choice.label || choice.path);
+    select.append(item);
+  }
+  select.value = current || "";
+  return select;
+}
+function portSelect(current) {
+  const select = document.createElement("select");
+  select.dataset.field = "port";
+  const choices = serialPortChoices(current);
+  if (!choices.length) {
+    const item = document.createElement("option");
+    item.value = current || "/dev/ttyUSB0";
+    item.textContent = item.value + " (unavailable)";
+    select.append(item);
+  }
+  for (const choice of choices) {
+    const item = document.createElement("option");
+    item.value = choice.path;
+    item.textContent = choice.available === false
+      ? choice.path + " (unavailable)"
+      : (choice.label || choice.path);
+    select.append(item);
+  }
+  if (current) select.value = current;
+  return select;
+}
+function ensureSerialPort(mapping, port, baud) {
+  mapping.serial = mapping.serial || [];
+  if (!mapping.serial.some(item => item.port === port)) {
+    mapping.serial.push({port, baud: baud || 2400});
+  }
+}
+function parseCode(text) {
+  const trimmed = text.trim();
+  if (!trimmed) return null;
+  if (/^-?\\d+$/.test(trimmed)) return Number(trimmed);
+  return trimmed;
+}
+function parseOptionalNumber(text) {
+  const trimmed = String(text).trim();
+  if (!trimmed) return null;
+  return Number(trimmed);
+}
+function parseRequiredNumber(text, fallback) {
+  const value = parseOptionalNumber(text);
+  return value == null ? fallback : value;
+}
+function cameraIds() {
+  return (config && config.cameras ? config.cameras : []).map(camera => camera.id).filter(Boolean);
+}
+function companionActionIds() {
+  const actions = config && config.companion && config.companion.actions;
+  return actions ? Object.keys(actions) : [];
+}
+function render() {
+  if (!state) return;
+  const role = document.getElementById("role");
+  if (state.owns_serial) {
+    const port = state.serial_port == null ? "local only" : "UDP " + state.serial_port;
+    role.textContent = "This Pi (" + state.station_id +
+      ") owns the serial port and writes camera output. " + port + ".";
+  } else {
+    role.textContent = "This Pi (" + state.station_id + ") sends camera commands to " +
+      state.serial_owner + " at " + state.serial_host + ":" + state.serial_port + ".";
+  }
+  document.getElementById("restart").hidden = !state.restart_required;
+  const configError = document.getElementById("config-error");
+  if (state.config_error) {
+    configError.hidden = false;
+    const detail = String(state.config_error).replace(/\.*$/, "");
+    configError.textContent = "Config error: " + detail +
+      ". PTZ control is off until a valid config is saved. The file on disk is unchanged.";
+  } else if (state.control_enabled === false) {
+    configError.hidden = false;
+    configError.textContent = "PTZ control is off until a valid config is saved.";
+  } else {
+    configError.hidden = true;
+    configError.textContent = "";
+  }
+  document.getElementById("camera").textContent = state.selected_camera || "none";
+  const livePanel = !!(state.joystick && state.joystick.panel);
+  const axes = document.getElementById("axes");
+  axes.replaceChildren();
+  for (const name of ["pan", "tilt", "zoom"]) {
+    const axis = state.axes[name];
+    const row = document.createElement("tr");
+    const axisLabel = livePanel
+      ? [liveControlLabel(axis.code, livePanel), liveControlLabel(axis.fine_code, livePanel)]
+        .filter(Boolean).join(" / ")
+      : "";
+    row.append(
+      cell(axisLabel ? name + " — " + axisLabel : name),
+      cell(axis.fine ? "fine" : "coarse"),
+      cell(axis.raw),
+      cell(axis.fine_raw),
+      cell(Number(axis.calibrated).toFixed(3)),
+      cell(axis.center)
+    );
+    const action = document.createElement("td");
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = "Set center from raw";
+    button.addEventListener("click", () => setCenter(name));
+    action.append(button);
+    row.append(action);
+    axes.append(row);
+  }
+  const buttons = document.getElementById("buttons");
+  buttons.replaceChildren();
+  if (!state.buttons.length) {
+    const row = document.createElement("tr");
+    const td = cell("No button codes set. Null codes stay hidden until you set a code.");
+    td.colSpan = 4;
+    row.append(td);
+    buttons.append(row);
+  }
+  for (const button of state.buttons) {
+    const row = document.createElement("tr");
+    row.append(
+      cell(button.name),
+      cell(codeWithLabel(button.code, livePanel)),
+      cell(button.value ? "down" : "up"),
+      cell(button.action)
+    );
+    buttons.append(row);
+  }
+  const leases = document.getElementById("leases");
+  leases.replaceChildren();
+  const idle = state.cameras.map(id => ({camera: id, owner: "", hold_ms: ""}));
+  const rows = state.leases.length ? state.leases : idle;
+  for (const lease of rows) {
+    const row = document.createElement("tr");
+    row.append(cell(lease.camera), cell(lease.owner || "—"), cell(lease.hold_ms));
+    leases.append(row);
+  }
+}
+function renderSerial(payload) {
+  const role = document.getElementById("serial-role");
+  if (!payload) return;
+  const limitSelect = document.getElementById("serial-limit");
+  if (payload.limit != null && document.activeElement !== limitSelect) {
+    fillSerialLimitSelect(limitSelect, payload.limit);
+  }
+  role.textContent = payload.owns_serial
+    ? "This Pi opens the serial port. Sent frames are listed even when nothing is received."
+    : "This Pi does not open the serial port. Watch the serial owner for the byte log.";
+  const body = document.getElementById("serial-log");
+  body.replaceChildren();
+  const events = payload.events || [];
+  if (!events.length) {
+    const row = document.createElement("tr");
+    const td = cell("No serial traffic yet.");
+    td.colSpan = 5;
+    row.append(td);
+    body.append(row);
+    return;
+  }
+  for (const event of events.slice().reverse()) {
+    const row = document.createElement("tr");
+    const hex = cell(event.hex);
+    hex.className = "mono";
+    const decoded = cell(event.protocol === "unknown" ? "unknown" : event.decoded);
+    row.append(cell(event.direction), cell(event.port), hex, cell(event.protocol), decoded);
+    body.append(row);
+  }
+}
+async function tick() {
+  try {
+    const response = await fetch("/api/state");
+    state = await response.json();
+    render();
+  } catch (err) {
+    setMsg("State unavailable");
+  }
+  try {
+    const response = await fetch("/api/serial");
+    if (response.ok) renderSerial(await response.json());
+  } catch (err) {
+    document.getElementById("serial-role").textContent = "Serial log unavailable";
+  }
+}
+function axisFields(name, axis) {
+  const box = document.createElement("fieldset");
+  box.dataset.axis = name;
+  const legend = document.createElement("legend");
+  legend.textContent = name;
+  box.append(legend);
+  const code = codeControl(axis.code, "code", "axis");
+  const fineCode = codeControl(axis.fine_code, "fine_code", "axis");
+  const invert = checkbox(axis.invert);
+  invert.dataset.field = "invert";
+  const center = numberInput(axis.center, {dataset: {field: "center"}});
+  const deadzone = numberInput(axis.deadzone, {dataset: {field: "deadzone"}, step: "0.01"});
+  const expo = numberInput(axis.expo, {dataset: {field: "expo"}, step: "0.01"});
+  appendCodeField(box, "coarse code", code);
+  appendCodeField(box, "fine code", fineCode);
+  box.append(
+    field("invert", invert),
+    field("center", center),
+    field("deadzone", deadzone),
+    field("expo", expo)
+  );
+  return box;
+}
+function cameraCard(camera, index) {
+  const card = document.createElement("div");
+  card.className = "card";
+  card.dataset.camera = String(index);
+  const protocol = selectInput(["pelco_d", "pelco_p", "visca_serial", "visca_ip"], camera.protocol);
+  protocol.dataset.field = "protocol";
+  const id = textInput(camera.id, {dataset: {field: "id"}});
+  const address = numberInput(camera.address, {dataset: {field: "address"}});
+  const host = textInput(camera.host, {dataset: {field: "host"}});
+  const serial = camera.protocol !== "visca_ip";
+  const port = serial
+    ? portSelect(camera.port)
+    : numberInput(camera.port, {dataset: {field: "port"}});
+  const pan = numberInput(camera.pan_speed_max, {dataset: {field: "pan_speed_max"}});
+  const tilt = numberInput(camera.tilt_speed_max, {dataset: {field: "tilt_speed_max"}});
+  const zoom = numberInput(camera.zoom_speed_max, {dataset: {field: "zoom_speed_max"}});
+  const focus = numberInput(camera.focus_speed, {dataset: {field: "focus_speed"}});
+  const pelco = camera.protocol === "pelco_d" || camera.protocol === "pelco_p";
+  card.append(
+    field("id", id),
+    field("protocol", protocol),
+    field("address", address),
+    field("host", host),
+    field(serial ? "serial port" : "UDP port", port),
+    field("pan speed max", pan),
+    field("tilt speed max", tilt),
+    field("zoom speed max", zoom),
+    field("focus speed", focus)
+  );
+  address.parentElement.classList.toggle("hidden", !serial);
+  host.parentElement.classList.toggle("hidden", serial);
+  focus.parentElement.classList.toggle("hidden", !pelco);
+  protocol.addEventListener("change", () => {
+    const next = collectForm();
+    next.cameras[index].protocol = protocol.value;
+    if (protocol.value === "visca_ip") {
+      next.cameras[index].host = next.cameras[index].host || "192.0.2.40";
+      next.cameras[index].port = 52381;
+    } else {
+      const fallback = (serialPorts[0] && serialPorts[0].path) || "/dev/ttyUSB0";
+      const currentPort = next.cameras[index].port;
+      next.cameras[index].port = typeof currentPort === "string" && currentPort.startsWith("/")
+        ? currentPort
+        : fallback;
+      next.cameras[index].address = next.cameras[index].address || 1;
+      ensureSerialPort(
+        next,
+        next.cameras[index].port,
+        protocol.value === "pelco_d" ? 2400 : protocol.value === "pelco_p" ? 4800 : 9600
+      );
+    }
+    config = next;
+    renderForm();
+  });
+  const remove = document.createElement("button");
+  remove.type = "button";
+  remove.textContent = "Remove camera";
+  remove.addEventListener("click", () => {
+    const next = collectForm();
+    next.cameras.splice(index, 1);
+    config = next;
+    renderForm();
+  });
+  card.append(remove);
+  return card;
+}
+function connectionCard(name, connection) {
+  const card = document.createElement("div");
+  card.className = "card";
+  card.dataset.connection = name;
+  const host = textInput(connection.host, {dataset: {field: "host"}});
+  const port = numberInput(connection.port, {dataset: {field: "port"}});
+  const scheme = selectInput(["http", "https"], connection.scheme || "http");
+  scheme.dataset.field = "scheme";
+  const authorization = textInput(connection.authorization, {dataset: {field: "authorization"}});
+  card.append(
+    document.createTextNode(name),
+    field("host", host),
+    field("port", port),
+    field("scheme", scheme),
+    field("authorization", authorization)
+  );
+  const remove = document.createElement("button");
+  remove.type = "button";
+  remove.textContent = "Remove connection";
+  remove.addEventListener("click", () => {
+    const next = collectForm();
+    delete next.companion.connections[name];
+    config = next;
+    renderForm();
+  });
+  card.append(remove);
+  return card;
+}
+function actionCard(name, action) {
+  const card = document.createElement("div");
+  card.className = "card";
+  card.dataset.companionAction = name;
+  const connections = Object.keys((config.companion && config.companion.connections) || {});
+  const connection = selectInput(connections.length ? connections : [""], action.connection);
+  connection.dataset.field = "connection";
+  const page = numberInput(action.page, {dataset: {field: "page"}});
+  const row = numberInput(action.row, {dataset: {field: "row"}});
+  const column = numberInput(action.column, {dataset: {field: "column"}});
+  const endpoint = selectInput(META.endpoints, action.endpoint || "press");
+  endpoint.dataset.field = "endpoint";
+  card.append(
+    document.createTextNode(name),
+    field("connection", connection),
+    field("page", page),
+    field("row", row),
+    field("column", column),
+    field("endpoint", endpoint)
+  );
+  const remove = document.createElement("button");
+  remove.type = "button";
+  remove.textContent = "Remove action";
+  remove.addEventListener("click", () => {
+    const next = collectForm();
+    delete next.companion.actions[name];
+    config = next;
+    renderForm();
+  });
+  card.append(remove);
+  return card;
+}
+function buttonCards() {
+  return Array.from(document.querySelectorAll("[data-button]"));
+}
+function reindexButtonCards() {
+  buttonCards().forEach((card, index) => {
+    card.dataset.button = String(index);
+  });
+}
+function clearBindingDragMarks() {
+  for (const card of buttonCards()) {
+    card.classList.remove("dragging", "drag-over");
+  }
+}
+function moveDragGhost(clientX, clientY) {
+  if (!dragGhost) return;
+  dragGhost.style.left = (clientX - dragOffsetX) + "px";
+  dragGhost.style.top = (clientY - dragOffsetY) + "px";
+}
+function autoScrollDuringDrag(clientY) {
+  const margin = 56;
+  if (clientY < margin) window.scrollBy(0, -18);
+  else if (clientY > window.innerHeight - margin) window.scrollBy(0, 18);
+}
+function placeDraggedBinding(over, clientY) {
+  if (!draggedBinding || !over || over === draggedBinding) return;
+  const rect = over.getBoundingClientRect();
+  const before = clientY < rect.top + rect.height / 2;
+  over.parentElement.insertBefore(draggedBinding, before ? over : over.nextSibling);
+  reindexButtonCards();
+}
+function visibleBindingCards() {
+  return buttonCards().filter((card) => card !== draggedBinding);
+}
+function moveBindingPlaceholder(clientY) {
+  if (!dragPlaceholder || !draggedBinding) return;
+  const box = draggedBinding.closest("fieldset");
+  if (!box) return;
+  const cards = visibleBindingCards();
+  for (const card of cards) {
+    const rect = card.getBoundingClientRect();
+    if (clientY < rect.top + rect.height / 2) {
+      box.insertBefore(dragPlaceholder, card);
+      return;
+    }
+  }
+  const addButtonEl = box.querySelector("[data-add-binding]");
+  box.insertBefore(dragPlaceholder, addButtonEl || null);
+}
+function bindingDropTarget(clientX, clientY) {
+  const cards = visibleBindingCards();
+  for (const card of cards) {
+    const rect = card.getBoundingClientRect();
+    if (clientY < rect.top + rect.height / 2) return card;
+  }
+  return cards.length ? cards[cards.length - 1] : null;
+}
+function markBindingDropTarget(target) {
+  for (const card of buttonCards()) {
+    card.classList.toggle("drag-over", card === target && card !== draggedBinding);
+  }
+}
+function stopBindingDragListeners(onMove, onUp) {
+  window.removeEventListener("pointermove", onMove);
+  window.removeEventListener("pointerup", onUp);
+  window.removeEventListener("pointercancel", onUp);
+}
+function cleanupBindingDrag() {
+  if (dragGhost) dragGhost.remove();
+  if (dragPlaceholder) dragPlaceholder.remove();
+  if (draggedBinding) {
+    draggedBinding.classList.remove("dragging");
+    draggedBinding.hidden = false;
+  }
+  document.body.classList.remove("binding-dragging");
+  clearBindingDragMarks();
+  dragGhost = null;
+  dragPlaceholder = null;
+  draggedBinding = null;
+  dragPointerId = null;
+  reindexButtonCards();
+}
+function finishBindingDrag() {
+  if (draggedBinding && dragPlaceholder && dragPlaceholder.parentElement) {
+    dragPlaceholder.parentElement.insertBefore(draggedBinding, dragPlaceholder);
+  }
+  cleanupBindingDrag();
+}
+function wireBindingDrag(card, handle) {
+  handle.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0 || draggedBinding) return;
+    event.preventDefault();
+    draggedBinding = card;
+    dragPointerId = event.pointerId;
+    const rect = card.getBoundingClientRect();
+    dragOffsetX = event.clientX - rect.left;
+    dragOffsetY = event.clientY - rect.top;
+    dragPlaceholder = document.createElement("div");
+    dragPlaceholder.className = "binding-placeholder";
+    dragPlaceholder.style.height = Math.max(rect.height, 48) + "px";
+    card.parentElement.insertBefore(dragPlaceholder, card);
+    dragGhost = card.cloneNode(true);
+    dragGhost.classList.add("binding-ghost");
+    dragGhost.classList.remove("dragging");
+    dragGhost.removeAttribute("data-button");
+    dragGhost.style.width = rect.width + "px";
+    document.body.append(dragGhost);
+    moveDragGhost(event.clientX, event.clientY);
+    card.classList.add("dragging");
+    card.hidden = true;
+    document.body.classList.add("binding-dragging");
+    const onMove = (moveEvent) => {
+      if (dragPointerId != null && moveEvent.pointerId !== dragPointerId) return;
+      moveDragGhost(moveEvent.clientX, moveEvent.clientY);
+      autoScrollDuringDrag(moveEvent.clientY);
+      moveBindingPlaceholder(moveEvent.clientY);
+      markBindingDropTarget(bindingDropTarget(moveEvent.clientX, moveEvent.clientY));
+    };
+    const onUp = (upEvent) => {
+      if (dragPointerId != null && upEvent.pointerId !== dragPointerId) return;
+      stopBindingDragListeners(onMove, onUp);
+      moveBindingPlaceholder(upEvent.clientY);
+      finishBindingDrag();
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+  });
+}
+function buttonCard(binding, index) {
+  const card = document.createElement("div");
+  card.className = "card binding-card";
+  card.dataset.button = String(index);
+  const parts = String(binding.action || "ptz:home").split(":");
+  const kind = parts[0] === "companion" ? "companion" : "ptz";
+  const target = parts[1] || "home";
+  const name = textInput(binding.name, {dataset: {field: "name"}});
+  const code = codeControl(binding.code, "code", "button");
+  const edge = selectInput(["press", "down", "up", "hold"], binding.edge || "press");
+  edge.dataset.field = "edge";
+  const kindSelect = selectInput(["ptz", "companion"], kind);
+  kindSelect.dataset.field = "kind";
+  const ptzTarget = selectInput(META.ptz_actions, kind === "ptz" ? target : "home");
+  ptzTarget.dataset.field = "ptz_target";
+  const companionTarget = selectInput(
+    companionActionIds().length ? companionActionIds() : [""],
+    kind === "companion" ? target : (companionActionIds()[0] || "")
+  );
+  companionTarget.dataset.field = "companion_target";
+  const camera = selectInput(cameraIds().length ? cameraIds() : [""], binding.camera || "");
+  camera.dataset.field = "camera";
+  const preset = numberInput(binding.preset, {dataset: {field: "preset"}});
+  const pulse = numberInput(binding.pulse_ms, {dataset: {field: "pulse_ms"}});
+  const step = numberInput(binding.step, {dataset: {field: "step"}});
+  const codeField = field("code", code);
+  if (code.tagName === "INPUT") codeField.append(attachControlLabel(code));
+  const toolbar = document.createElement("div");
+  toolbar.className = "binding-toolbar";
+  const handle = document.createElement("button");
+  handle.type = "button";
+  handle.className = "drag-handle";
+  handle.title = "Drag to reorder this binding";
+  handle.setAttribute("aria-label", "Drag to reorder this binding");
+  const grip = document.createElement("span");
+  grip.className = "grip";
+  grip.setAttribute("aria-hidden", "true");
+  for (let i = 0; i < 6; i += 1) grip.append(document.createElement("span"));
+  handle.append(grip);
+  const remove = document.createElement("button");
+  remove.type = "button";
+  remove.textContent = "Delete";
+  remove.setAttribute("aria-label", "Delete this binding");
+  remove.addEventListener("click", () => {
+    const next = collectForm();
+    const current = buttonCards().indexOf(card);
+    if (current >= 0) next.buttons.splice(current, 1);
+    config = next;
+    renderForm();
+  });
+  toolbar.append(handle, remove);
+  wireBindingDrag(card, handle);
+  card.append(
+    toolbar,
+    field("name", name),
+    codeField,
+    field("edge", edge),
+    field("kind", kindSelect),
+    field("PTZ action", ptzTarget),
+    field("Companion action", companionTarget),
+    field("camera", camera),
+    field("preset", preset),
+    field("pulse ms", pulse),
+    field("step", step)
+  );
+  function sync() {
+    const isCompanion = kindSelect.value === "companion";
+    const action = ptzTarget.value;
+    const lens = META.lens_actions.includes(action);
+    const stepped = META.step_actions.includes(action);
+    ptzTarget.parentElement.classList.toggle("hidden", isCompanion);
+    companionTarget.parentElement.classList.toggle("hidden", !isCompanion);
+    camera.parentElement.classList.toggle("hidden", isCompanion || action !== "select_camera");
+    preset.parentElement.classList.toggle(
+      "hidden",
+      isCompanion || !META.preset_actions.includes(action)
+    );
+    pulse.parentElement.classList.toggle("hidden", isCompanion || !(lens || stepped));
+    step.parentElement.classList.toggle("hidden", isCompanion || !stepped);
+  }
+  kindSelect.addEventListener("change", sync);
+  ptzTarget.addEventListener("change", sync);
+  sync();
+  return card;
+}
+function renderForm() {
+  if (!config) return;
+  const form = document.getElementById("config-form");
+  form.replaceChildren();
+  const joystick = config.joystick || {};
+  joystickPanel = selectedJoystickIsPanel(
+    joystick.path || "",
+    joystick.name_contains || ""
+  );
+  renderedAsPanel = joystickPanel;
+  const station = config.station;
+  const web = config.web || {};
+  const companion = config.companion || {connections: {}, actions: {}};
+
+  const joy = document.createElement("fieldset");
+  joy.innerHTML = "<legend>Joystick</legend>";
+  const nameContains = textInput(joystick.name_contains, {id: "joy-name"});
+  const path = joystickSelect(joystick.path);
+  const repeat = numberInput(joystick.repeat_hz, {id: "joy-repeat"});
+  const joyNote = document.createElement("p");
+  joyNote.className = "note";
+  joyNote.textContent = "The joystick list shows devices currently plugged into this Pi, "
+    + "with the device name. An unplugged configured joystick stays in this list, "
+    + "marked unavailable, and is not removed from the config.";
+  joy.append(
+    joyNote,
+    field("name contains", nameContains),
+    field("joystick", path),
+    field("repeat Hz", repeat)
+  );
+  const panelNote = document.createElement("p");
+  panelNote.className = "note";
+  panelNote.id = "panel-controls-note";
+  joy.append(panelNote);
+  function syncPanelUi() {
+    refreshJoystickPanelFlag();
+    if (joystickPanel !== renderedAsPanel) {
+      const nameEl = document.getElementById("joy-name");
+      const keepName = document.activeElement === nameEl;
+      const caret = keepName && nameEl ? nameEl.selectionStart : null;
+      config = collectForm();
+      renderForm();
+      if (keepName) {
+        const again = document.getElementById("joy-name");
+        if (again) {
+          again.focus();
+          if (caret != null) again.setSelectionRange(caret, caret);
+        }
+      }
+      return;
+    }
+    const show = joystickPanel;
+    panelNote.hidden = !show;
+    if (show && META.panel) {
+      const right = META.panel.right_button || {};
+      panelNote.textContent = (META.panel.name || "Side panel")
+        + " axis and button codes are chosen from the mapped control names. "
+        + "A code that is not in that map stays as a plain value; change it in advanced YAML. "
+        + (right.note || "");
+    } else {
+      panelNote.textContent = "";
+    }
+    for (const hint of joy.querySelectorAll(".control-label")) {
+      const input = hint.parentElement && hint.parentElement.querySelector("input");
+      hint.textContent = input ? controlLabel(input.value) : "";
+    }
+    const form = document.getElementById("config-form");
+    if (form) {
+      for (const hint of form.querySelectorAll("[data-button] .control-label")) {
+        const input = hint.parentElement && hint.parentElement.querySelector('[data-field="code"]');
+        hint.textContent = input ? controlLabel(input.value) : "";
+      }
+    }
+  }
+  path.addEventListener("change", syncPanelUi);
+  nameContains.addEventListener("input", syncPanelUi);
+  refreshJoystickPanelFlag();
+  const axisNote = document.createElement("p");
+  axisNote.className = "note";
+  axisNote.textContent = "Each of pan, tilt, and zoom has a coarse code and a fine code. "
+    + "Fine moves more slowly. The right stick button has no code of its own; "
+    + "it only toggles the stick between ABS_X/ABS_Y/ABS_Z (blue) and "
+    + "ABS_RX/ABS_RY/ABS_RZ (red). Either set can be coarse or fine.";
+  joy.append(axisNote);
+  for (const name of ["pan", "tilt", "zoom"]) {
+    joy.append(axisFields(name, joystick[name] || {}));
+  }
+  form.append(joy);
+
+  const serialBox = document.createElement("fieldset");
+  serialBox.innerHTML = "<legend>Serial ports</legend>";
+  const serialNote = document.createElement("p");
+  serialNote.className = "note";
+  serialNote.textContent = "Baud is set once per port. An unplugged port stays "
+    + "in this list, marked unavailable, and can still be edited.";
+  serialBox.append(serialNote);
+  (config.serial || []).forEach((item, index) => {
+    const card = document.createElement("div");
+    card.className = "card";
+    card.dataset.serial = String(index);
+    const port = portSelect(item.port);
+    const baud = numberInput(item.baud, {dataset: {field: "baud"}});
+    card.append(field("port", port), field("baud", baud));
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.textContent = "Remove port";
+    remove.addEventListener("click", () => {
+      const next = collectForm();
+      next.serial.splice(index, 1);
+      config = next;
+      renderForm();
+    });
+    card.append(remove);
+    serialBox.append(card);
+  });
+  const addPort = document.createElement("button");
+  addPort.type = "button";
+  addPort.textContent = "Add serial port";
+  addPort.addEventListener("click", () => {
+    const next = collectForm();
+    const fallback = (serialPorts[0] && serialPorts[0].path) || "/dev/ttyUSB0";
+    ensureSerialPort(next, fallback, 2400);
+    config = next;
+    renderForm();
+  });
+  serialBox.append(addPort);
+  form.append(serialBox);
+
+  const cameras = document.createElement("fieldset");
+  cameras.innerHTML = "<legend>Cameras and outputs</legend>";
+  const defaultCamera = selectInput(
+    [""].concat(cameraIds()),
+    config.default_camera || ""
+  );
+  defaultCamera.id = "default-camera";
+  cameras.append(field("default camera", defaultCamera));
+  (config.cameras || []).forEach((camera, index) => cameras.append(cameraCard(camera, index)));
+  const addCamera = document.createElement("button");
+  addCamera.type = "button";
+  addCamera.textContent = "Add camera";
+  addCamera.addEventListener("click", () => {
+    const next = collectForm();
+    next.cameras.push({
+      id: "cam" + (next.cameras.length + 1),
+      protocol: "visca_ip",
+      host: "192.0.2.40",
+      port: 52381
+    });
+    config = next;
+    renderForm();
+  });
+  cameras.append(addCamera);
+  form.append(cameras);
+
+  const stationBox = document.createElement("fieldset");
+  stationBox.innerHTML = "<legend>Station and serial owner</legend>";
+  const stationOn = checkbox(!!station);
+  stationOn.id = "station-enabled";
+  stationBox.append(field("multi-station", stationOn));
+  const stationFields = document.createElement("div");
+  stationFields.id = "station-fields";
+  const sid = textInput(station && station.id, {id: "station-id"});
+  const owner = textInput(station && station.serial_owner, {id: "station-owner"});
+  const host = textInput(station && station.serial_host, {id: "station-host"});
+  const sport = numberInput(station && station.serial_port, {id: "station-port"});
+  const listen = textInput(station && station.listen_host, {id: "station-listen"});
+  const hold = numberInput(station && station.hold_seconds, {id: "station-hold"});
+  stationFields.append(
+    field("this Pi id", sid),
+    field("serial owner", owner),
+    field("serial host", host),
+    field("serial UDP port", sport),
+    field("listen host", listen),
+    field("hold seconds", hold)
+  );
+  stationFields.classList.toggle("hidden", !station);
+  stationOn.addEventListener("change", () => {
+    stationFields.classList.toggle("hidden", !stationOn.checked);
+  });
+  stationBox.append(stationFields);
+  form.append(stationBox);
+
+  const webBox = document.createElement("fieldset");
+  webBox.innerHTML = "<legend>Web</legend>";
+  const webOn = checkbox(web.enabled !== false);
+  webOn.id = "web-enabled";
+  const webHost = textInput(web.host || "0.0.0.0", {id: "web-host"});
+  const webPort = numberInput(web.port == null ? 8080 : web.port, {id: "web-port"});
+  const serialLimit = document.createElement("select");
+  serialLimit.id = "web-serial-limit";
+  fillSerialLimitSelect(serialLimit, web.serial_limit);
+  webBox.append(
+    field("enabled", webOn),
+    field("host", webHost),
+    field("port", webPort),
+    field("serial commands shown", serialLimit)
+  );
+  form.append(webBox);
+
+  const companionBox = document.createElement("fieldset");
+  companionBox.innerHTML = "<legend>Companion</legend>";
+  const timeout = numberInput(
+    companion.timeout_seconds == null ? 2 : companion.timeout_seconds,
+    {id: "companion-timeout"}
+  );
+  companionBox.append(field("timeout seconds", timeout));
+  const connectionsTitle = document.createElement("h3");
+  connectionsTitle.textContent = "Connections";
+  companionBox.append(connectionsTitle);
+  for (const [name, connection] of Object.entries(companion.connections || {})) {
+    companionBox.append(connectionCard(name, connection || {}));
+  }
+  const newConn = textInput("", {id: "new-connection", placeholder: "name"});
+  const addConn = document.createElement("button");
+  addConn.type = "button";
+  addConn.textContent = "Add connection";
+  addConn.addEventListener("click", () => {
+    const name = newConn.value.trim();
+    if (!name) return;
+    const next = collectForm();
+    next.companion.connections[name] = {host: "127.0.0.1", port: 8000, scheme: "http"};
+    config = next;
+    renderForm();
+  });
+  companionBox.append(field("new connection", newConn), addConn);
+  const actionsTitle = document.createElement("h3");
+  actionsTitle.textContent = "Actions";
+  companionBox.append(actionsTitle);
+  for (const [name, action] of Object.entries(companion.actions || {})) {
+    companionBox.append(actionCard(name, action || {}));
+  }
+  const newAction = textInput("", {id: "new-action", placeholder: "name"});
+  const addAction = document.createElement("button");
+  addAction.type = "button";
+  addAction.textContent = "Add action";
+  addAction.addEventListener("click", () => {
+    const name = newAction.value.trim();
+    if (!name) return;
+    const next = collectForm();
+    const first = Object.keys(next.companion.connections)[0] || "";
+    next.companion.actions[name] = {
+      connection: first, page: 1, row: 0, column: 0, endpoint: "press"
+    };
+    config = next;
+    renderForm();
+  });
+  companionBox.append(field("new action", newAction), addAction);
+  form.append(companionBox);
+
+  const buttonsBox = document.createElement("fieldset");
+  buttonsBox.innerHTML = "<legend>Button bindings</legend>";
+  const buttonsNote = document.createElement("p");
+  buttonsNote.className = "note";
+  buttonsNote.textContent = "Drag a binding up or down to change this list. "
+    + "The order is only for reading the form. Button behavior follows each code.";
+  buttonsBox.append(buttonsNote);
+  (config.buttons || []).forEach((binding, index) => {
+    buttonsBox.append(buttonCard(binding, index));
+  });
+  const addButton = document.createElement("button");
+  addButton.type = "button";
+  addButton.dataset.addBinding = "1";
+  addButton.textContent = "Add binding";
+  addButton.addEventListener("click", () => {
+    const next = collectForm();
+    next.buttons.push({
+      name: "button-" + (next.buttons.length + 1),
+      code: null,
+      edge: "press",
+      action: "ptz:home"
+    });
+    config = next;
+    renderForm();
+  });
+  buttonsBox.append(addButton);
+  form.append(buttonsBox);
+  const pathEl = document.getElementById("joy-path");
+  const nameEl = document.getElementById("joy-name");
+  if (pathEl && nameEl) {
+    pathEl.dispatchEvent(new Event("change"));
+  }
+}
+function collectAxis(box) {
+  const code = parseCode(codeFieldText(box.querySelector('[data-field="code"]')));
+  const fineCode = parseCode(codeFieldText(box.querySelector('[data-field="fine_code"]')));
+  const invert = box.querySelector('[data-field="invert"]').checked;
+  const center = parseOptionalNumber(box.querySelector('[data-field="center"]').value);
+  const deadzone = parseRequiredNumber(box.querySelector('[data-field="deadzone"]').value, 0.08);
+  const expo = parseRequiredNumber(box.querySelector('[data-field="expo"]').value, 0.3);
+  const axis = {code, fine_code: fineCode, invert, deadzone, expo};
+  if (center != null) axis.center = center;
+  else axis.center = null;
+  return axis;
+}
+function collectForm() {
+  const joystick = {
+    name_contains: document.getElementById("joy-name").value,
+    path: document.getElementById("joy-path").value.trim() || null,
+    repeat_hz: parseRequiredNumber(document.getElementById("joy-repeat").value, 10),
+    pan: collectAxis(document.querySelector('[data-axis="pan"]')),
+    tilt: collectAxis(document.querySelector('[data-axis="tilt"]')),
+    zoom: collectAxis(document.querySelector('[data-axis="zoom"]'))
+  };
+  const cameras = [];
+  for (const card of document.querySelectorAll("[data-camera]")) {
+    const protocol = card.querySelector('[data-field="protocol"]').value;
+    const camera = {
+      id: card.querySelector('[data-field="id"]').value.trim(),
+      protocol,
+      pan_speed_max: parseOptionalNumber(
+        card.querySelector('[data-field="pan_speed_max"]').value
+      ),
+      tilt_speed_max: parseOptionalNumber(
+        card.querySelector('[data-field="tilt_speed_max"]').value
+      ),
+      zoom_speed_max: parseOptionalNumber(
+        card.querySelector('[data-field="zoom_speed_max"]').value
+      )
+    };
+    if (protocol === "visca_ip") {
+      camera.host = card.querySelector('[data-field="host"]').value.trim();
+      camera.port = parseRequiredNumber(card.querySelector('[data-field="port"]').value, 52381);
+    } else {
+      camera.address = parseRequiredNumber(card.querySelector('[data-field="address"]').value, 1);
+      camera.port = card.querySelector('[data-field="port"]').value.trim();
+      if (protocol === "pelco_d" || protocol === "pelco_p") {
+        camera.focus_speed = parseOptionalNumber(
+          card.querySelector('[data-field="focus_speed"]').value
+        );
+      }
+    }
+    for (const key of ["pan_speed_max", "tilt_speed_max", "zoom_speed_max", "focus_speed"]) {
+      if (camera[key] == null) delete camera[key];
+    }
+    cameras.push(camera);
+  }
+  const defaultCamera = document.getElementById("default-camera").value;
+  const serial = [];
+  for (const card of document.querySelectorAll("[data-serial]")) {
+    serial.push({
+      port: card.querySelector('[data-field="port"]').value,
+      baud: parseRequiredNumber(card.querySelector('[data-field="baud"]').value, 2400)
+    });
+  }
+  for (const camera of cameras) {
+    if (camera.protocol === "visca_ip" || !camera.port) continue;
+    if (!serial.some(item => item.port === camera.port)) {
+      serial.push({port: camera.port, baud: 2400});
+    }
+  }
+  const payload = {
+    joystick,
+    serial,
+    cameras,
+    default_camera: defaultCamera || null,
+    web: {
+      enabled: document.getElementById("web-enabled").checked,
+      host: document.getElementById("web-host").value.trim(),
+      port: parseRequiredNumber(document.getElementById("web-port").value, 8080),
+      serial_limit: parseRequiredNumber(
+        document.getElementById("web-serial-limit").value, 50
+      )
+    },
+    companion: {
+      timeout_seconds: parseRequiredNumber(
+        document.getElementById("companion-timeout").value, 2
+      ),
+      connections: {},
+      actions: {}
+    },
+    buttons: []
+  };
+  if (document.getElementById("station-enabled").checked) {
+    payload.station = {
+      id: document.getElementById("station-id").value.trim(),
+      serial_owner: document.getElementById("station-owner").value.trim(),
+      serial_host: document.getElementById("station-host").value.trim(),
+      serial_port: parseRequiredNumber(document.getElementById("station-port").value, 47000),
+      listen_host: document.getElementById("station-listen").value.trim() || "0.0.0.0",
+      hold_seconds: parseRequiredNumber(document.getElementById("station-hold").value, 0.4)
+    };
+  } else {
+    payload.station = null;
+  }
+  for (const card of document.querySelectorAll("[data-connection]")) {
+    const name = card.dataset.connection;
+    const authorization = card.querySelector('[data-field="authorization"]').value.trim();
+    payload.companion.connections[name] = {
+      host: card.querySelector('[data-field="host"]').value.trim(),
+      port: parseRequiredNumber(card.querySelector('[data-field="port"]').value, 8000),
+      scheme: card.querySelector('[data-field="scheme"]').value,
+      authorization: authorization || null
+    };
+  }
+  for (const card of document.querySelectorAll("[data-companion-action]")) {
+    const name = card.dataset.companionAction;
+    payload.companion.actions[name] = {
+      connection: card.querySelector('[data-field="connection"]').value,
+      page: parseRequiredNumber(card.querySelector('[data-field="page"]').value, 1),
+      row: parseRequiredNumber(card.querySelector('[data-field="row"]').value, 0),
+      column: parseRequiredNumber(card.querySelector('[data-field="column"]').value, 0),
+      endpoint: card.querySelector('[data-field="endpoint"]').value
+    };
+  }
+  for (const card of document.querySelectorAll("[data-button]")) {
+    const kind = card.querySelector('[data-field="kind"]').value;
+    const target = kind === "companion"
+      ? card.querySelector('[data-field="companion_target"]').value
+      : card.querySelector('[data-field="ptz_target"]').value;
+    const binding = {
+      name: card.querySelector('[data-field="name"]').value.trim(),
+      code: parseCode(codeFieldText(card.querySelector('[data-field="code"]'))),
+      edge: card.querySelector('[data-field="edge"]').value,
+      action: kind + ":" + target
+    };
+    if (kind === "ptz" && target === "select_camera") {
+      binding.camera = card.querySelector('[data-field="camera"]').value;
+    }
+    if (kind === "ptz" && META.preset_actions.includes(target)) {
+      binding.preset = parseOptionalNumber(card.querySelector('[data-field="preset"]').value);
+    }
+    if (kind === "ptz" && META.lens_actions.includes(target)) {
+      const pulse = parseOptionalNumber(card.querySelector('[data-field="pulse_ms"]').value);
+      if (pulse != null) binding.pulse_ms = pulse;
+    }
+    if (kind === "ptz" && META.step_actions.includes(target)) {
+      binding.step = parseOptionalNumber(card.querySelector('[data-field="step"]').value);
+      const pulse = parseOptionalNumber(card.querySelector('[data-field="pulse_ms"]').value);
+      if (pulse != null) binding.pulse_ms = pulse;
+    }
+    payload.buttons.push(binding);
+  }
+  return payload;
+}
+async function loadSerialPorts() {
+  try {
+    const response = await fetch("/api/serial-ports");
+    serialPorts = response.ok ? await response.json() : [];
+  } catch (err) {
+    serialPorts = [];
+  }
+}
+async function loadJoysticks() {
+  try {
+    const response = await fetch("/api/joysticks");
+    if (!response.ok) {
+      joysticks = [];
+      return;
+    }
+    const payload = await response.json();
+    joysticks = payload.choices || [];
+    joystickPanel = !!payload.panel;
+  } catch (err) {
+    joysticks = [];
+  }
+}
+async function loadForm() {
+  await loadSerialPorts();
+  await loadJoysticks();
+  const response = await fetch("/api/config.json");
+  if (!response.ok) {
+    const detail = (await response.text()).replace(/\.*$/, "");
+    setMsg(detail + ". Use advanced YAML mode to repair the file.");
+    document.getElementById("advanced").checked = true;
+    setAdvanced(true);
+    showTab("config");
+    return;
+  }
+  config = await response.json();
+  renderForm();
+  const web = (config && config.web) || {};
+  fillSerialLimitSelect(document.getElementById("serial-limit"), web.serial_limit);
+}
+async function saveSerialLimit() {
+  const limit = Number(document.getElementById("serial-limit").value);
+  const response = await fetch("/api/config.json");
+  if (!response.ok) {
+    setMsg("Could not save serial limit");
+    return;
+  }
+  const mapping = await response.json();
+  mapping.web = mapping.web || {};
+  mapping.web.serial_limit = limit;
+  const saved = await fetch("/api/config.json", {
+    method: "PUT",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify(mapping)
+  });
+  setMsg(saved.ok ? "Saved serial limit" : await saved.text());
+  if (saved.ok) {
+    await loadForm();
+    await loadYaml();
+    tick();
+  }
+}
+async function loadYaml() {
+  const response = await fetch("/api/config");
+  document.getElementById("yaml").value = await response.text();
+}
+async function saveForm() {
+  if (!document.getElementById("joy-name")) {
+    setMsg("Form is not loaded. Use advanced YAML mode to repair the file.");
+    return;
+  }
+  const payload = collectForm();
+  const response = await fetch("/api/config.json", {
+    method: "PUT",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify(payload)
+  });
+  setMsg(response.ok ? "Saved" : await response.text());
+  if (response.ok) {
+    await loadForm();
+    await loadYaml();
+    tick();
+  }
+}
+async function saveYaml() {
+  const response = await fetch("/api/config", {
+    method: "PUT",
+    body: document.getElementById("yaml").value
+  });
+  setMsg(response.ok ? "Saved" : await response.text());
+  if (response.ok) {
+    await loadForm();
+    tick();
+  }
+}
+async function setCenter(axis) {
+  const response = await fetch("/api/center", {
+    method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({axis})
+  });
+  const note = response.ok ? "Saved center for " + axis : await response.text();
+  setMsg(note);
+  if (response.ok) {
+    await loadForm();
+    await loadYaml();
+    tick();
+  }
+}
+function setAdvanced(on) {
+  document.getElementById("form-wrap").classList.toggle("hidden", on);
+  document.getElementById("yaml-wrap").classList.toggle("hidden", !on);
+}
+document.getElementById("advanced").addEventListener("change", event => {
+  setAdvanced(event.target.checked);
+});
+document.getElementById("save-form").addEventListener("click", saveForm);
+document.getElementById("reload-form").addEventListener("click", loadForm);
+document.getElementById("save-yaml").addEventListener("click", saveYaml);
+document.getElementById("reload-yaml").addEventListener("click", loadYaml);
+document.getElementById("serial-limit").addEventListener("change", saveSerialLimit);
+for (const button of document.querySelectorAll("nav button.tab")) {
+  button.addEventListener("click", () => showTab(button.dataset.tab));
+}
+window.addEventListener("hashchange", () => {
+  showTab((location.hash || "#joystick").slice(1));
+});
+fillSerialLimitSelect(document.getElementById("serial-limit"), 50);
+showTab((location.hash || "#joystick").slice(1));
+loadForm();
+loadYaml();
+tick();
+setInterval(tick, 250);
