@@ -74,6 +74,7 @@ class _Control:
         self.trigger: _AsyncTrigger | None = None
         self.mapper: SpeedMapper | None = None
         self.started = False
+        self.udp_spec: tuple[str, str, int] | None = None
 
 
 def run(config_path: str) -> None:
@@ -128,18 +129,13 @@ def serve(config_path: str, stop: threading.Event) -> None:
                 live.mark_control_started(new_config)
                 logger.info("valid config saved; PTZ control started")
                 return
-            owner = control.owner
-            if owner is None:
+            try:
+                _reload_control(control, live, new_config, stop)
+            except OSError as exc:
+                logger.error("config saved but control reload failed: %s", exc)
                 return
-            with owner.lock:
-                owner.bank.close()
-                owner.bank = build_cameras(
-                    new_config.cameras, new_config.serial_ports, live.serial_monitor
-                )
-                owner.bank.start()
-                owner.arbiter.retain(set(owner.bank.devices))
-                if new_config.station is not None:
-                    owner.arbiter.hold_seconds = new_config.station.hold_seconds
+            live.mark_control_started(new_config)
+            logger.info("config saved; running service reloaded")
 
     live.on_reload = on_reload
     web = None
@@ -176,7 +172,7 @@ def serve(config_path: str, stop: threading.Event) -> None:
                 _sleep(2.0, stop)
                 continue
             try:
-                _session(device, live, stick, mapper, trigger, owner, stop)
+                _session(device, live, stick, mapper, trigger, owner, control, stop)
             except OSError as exc:
                 logger.warning("joystick closed: %s", exc)
                 _sleep(1.0, stop)
@@ -221,7 +217,11 @@ def _start_control(
         hold = config.station.hold_seconds if config.station is not None else 0.4
         owner = SerialOwner(live.station_id(), Arbiter(hold), bank)
         if config.station is not None:
-            sock = bind_udp(config.station.listen_host, config.station.serial_port)
+            try:
+                sock = bind_udp(config.station.listen_host, config.station.serial_port)
+            except OSError:
+                bank.close()
+                raise
             logger.info(
                 "serial owner id=%s listen=%s:%s",
                 config.station.id,
@@ -263,12 +263,70 @@ def _start_control(
     control.owner = owner
     control.sock = sock
     control.udp_thread = udp_thread
-    control.trigger = _AsyncTrigger(_client(config))
-    control.mapper = _mapper(config)
+    if control.trigger is None:
+        control.trigger = _AsyncTrigger(_client(config))
+    else:
+        control.trigger.client = _client(config)
+    if control.mapper is None:
+        control.mapper = _mapper(config)
     control.started = True
+    control.udp_spec = _udp_spec(config)
 
 
-def _session(device, live, stick, mapper, trigger, owner, stop) -> None:
+def _udp_spec(config: AppConfig) -> tuple[str, str, int] | None:
+    if config.station is None:
+        return None
+    if owns_serial(config):
+        return ("owner", config.station.listen_host, config.station.serial_port)
+    return ("remote", config.station.listen_host, 0)
+
+
+def _reload_control(
+    control: _Control,
+    live: LiveState,
+    config: AppConfig,
+    stop: threading.Event,
+) -> None:
+    role_changed = owns_serial(config) != (control.owner is not None)
+    bind_changed = _udp_spec(config) != control.udp_spec
+    if role_changed or bind_changed:
+        _stop_control_io(control)
+        _start_control(control, live, config, stop)
+        return
+    owner = control.owner
+    if owner is None:
+        return
+    with owner.lock:
+        owner.bank.close()
+        owner.bank = build_cameras(config.cameras, config.serial_ports, live.serial_monitor)
+        owner.bank.start()
+        owner.arbiter.retain(set(owner.bank.devices))
+        owner.station_id = "local" if config.station is None else config.station.id
+        if config.station is not None:
+            owner.arbiter.hold_seconds = config.station.hold_seconds
+
+
+def _stop_control_io(control: _Control) -> None:
+    if control.owner is not None:
+        try:
+            control.owner.bank.stop_all()
+        finally:
+            control.owner.bank.close()
+        control.owner = None
+    if control.sock is not None:
+        try:
+            control.sock.close()
+        except OSError:
+            pass
+        control.sock = None
+    if control.udp_thread is not None:
+        control.udp_thread.join(timeout=2)
+        control.udp_thread = None
+    control.started = False
+    control.udp_spec = None
+
+
+def _session(device, live, stick, mapper, trigger, owner, control, stop) -> None:
     from evdev import ecodes
 
     os.set_blocking(device.fd, False)
@@ -278,12 +336,18 @@ def _session(device, live, stick, mapper, trigger, owner, stop) -> None:
     generation = live.generation
     dispatcher = Dispatcher(config.buttons, stick, trigger)
     watched = _watch(device, config)
-    raw = {code: info.value for code, info in watched.items()}
+    raw = _raw_values(watched, {})
     release_until = None
     last_repeat = 0.0
 
     while not stop.is_set():
         config = live.get_config()
+        with control.lock:
+            owner = control.owner
+            if control.trigger is not None:
+                trigger = control.trigger
+            if control.mapper is not None:
+                mapper = control.mapper
         if live.generation != generation:
             if (config.joystick.path, config.joystick.name_contains) != opened:
                 return
@@ -291,6 +355,7 @@ def _session(device, live, stick, mapper, trigger, owner, stop) -> None:
             trigger.client = _client(config)
             dispatcher = Dispatcher(config.buttons, stick, trigger)
             watched = _watch(device, config)
+            raw = _raw_values(watched, raw)
         timeout = min(0.05, 1.0 / config.joystick.repeat_hz)
         readable, _, _ = select.select([device.fd], [], [], timeout)
         if readable:
@@ -368,12 +433,20 @@ def _watch(device, config: AppConfig) -> dict:
     return watched
 
 
+def _raw_values(watched: dict, previous: dict[int, int]) -> dict[int, int]:
+    raw = {}
+    for code, info in watched.items():
+        raw[code] = previous[code] if code in previous else info.value
+    return raw
+
+
 def _axis_value(axis, raw: dict[int, int], watched: dict) -> tuple[int | None, float, int | None]:
     if axis.code is None or axis.code not in watched:
         return None, 0.0, axis.code
     info = watched[axis.code]
-    centered = normalize_axis(raw[axis.code], info.min, info.max, axis.invert, axis.center)
-    return raw[axis.code], centered, axis.code
+    value = raw[axis.code] if axis.code in raw else info.value
+    centered = normalize_axis(value, info.min, info.max, axis.invert, axis.center)
+    return value, centered, axis.code
 
 
 def _mapper(config: AppConfig) -> SpeedMapper:

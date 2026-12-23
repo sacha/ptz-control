@@ -220,9 +220,13 @@ def run_station_socket(
 ) -> None:
     poll_at = 0.0
     while not stopped():
-        if owner is None and destination is not None and time.monotonic() >= poll_at:
+        current = live.get_config()
+        poll_to = destination
+        if owner is None and current.station is not None:
+            poll_to = (current.station.serial_host, current.station.serial_port)
+        if owner is None and poll_to is not None and time.monotonic() >= poll_at:
             try:
-                sock.sendto(encode_poll(live.station_id(), 0), destination)
+                sock.sendto(encode_poll(live.station_id(), 0), poll_to)
             except OSError as exc:
                 logger.warning("station poll failed: %s", exc)
             poll_at = time.monotonic() + 1.0
