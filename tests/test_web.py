@@ -547,6 +547,199 @@ def test_debug_page_serves_favicon(tmp_path):
         httpd.server_close()
 
 
+FORM_HELP_KEYS = (
+    "section_config",
+    "advanced",
+    "yaml_editor",
+    "save_form",
+    "reload_form",
+    "save_yaml",
+    "reload_yaml",
+    "section_joystick",
+    "joy_name",
+    "joy_path",
+    "joy_repeat",
+    "section_axes",
+    "axis_pan",
+    "axis_tilt",
+    "axis_zoom",
+    "axis_coarse",
+    "axis_fine",
+    "axis_invert",
+    "axis_center",
+    "axis_deadzone",
+    "axis_expo",
+    "section_serial",
+    "serial_port",
+    "serial_baud",
+    "section_cameras",
+    "default_camera",
+    "camera_id",
+    "camera_protocol",
+    "camera_address",
+    "camera_host",
+    "camera_serial_port",
+    "camera_udp_port",
+    "camera_pan_speed",
+    "camera_tilt_speed",
+    "camera_zoom_speed",
+    "camera_focus_speed",
+    "section_station",
+    "station_enabled",
+    "station_id",
+    "station_owner",
+    "station_host",
+    "station_port",
+    "station_listen",
+    "station_hold",
+    "section_web",
+    "web_enabled",
+    "web_host",
+    "web_port",
+    "web_serial_limit",
+    "section_companion",
+    "companion_timeout",
+    "section_connections",
+    "companion_connection_name",
+    "companion_host",
+    "companion_port",
+    "companion_scheme",
+    "companion_authorization",
+    "companion_new_connection",
+    "section_actions",
+    "companion_action_name",
+    "companion_action_connection",
+    "companion_page",
+    "companion_row",
+    "companion_column",
+    "companion_endpoint",
+    "companion_new_action",
+    "section_buttons",
+    "button_drag",
+    "button_delete",
+    "button_name",
+    "button_code",
+    "button_edge",
+    "button_kind",
+    "button_ptz",
+    "button_companion",
+    "button_camera",
+    "button_preset",
+    "button_pulse",
+    "button_step",
+)
+FORM_FIELD_HELP = (
+    ('field("name contains", nameContains, "joy_name")', "joy_name"),
+    ('field("joystick", path, "joy_path")', "joy_path"),
+    ('field("repeat Hz", repeat, "joy_repeat")', "joy_repeat"),
+    ('appendCodeField(box, "coarse code", code, "axis_coarse")', "axis_coarse"),
+    ('appendCodeField(box, "fine code", fineCode, "axis_fine")', "axis_fine"),
+    ('field("invert", invert, "axis_invert")', "axis_invert"),
+    ('field("center", center, "axis_center")', "axis_center"),
+    ('field("deadzone", deadzone, "axis_deadzone")', "axis_deadzone"),
+    ('field("expo", expo, "axis_expo")', "axis_expo"),
+    ('field("port", port, "serial_port")', "serial_port"),
+    ('field("baud", baud, "serial_baud")', "serial_baud"),
+    ('field("default camera", defaultCamera, "default_camera")', "default_camera"),
+    ('field("id", id, "camera_id")', "camera_id"),
+    ('field("protocol", protocol, "camera_protocol")', "camera_protocol"),
+    ('field("address", address, "camera_address")', "camera_address"),
+    ('field("host", host, "camera_host")', "camera_host"),
+    ('serial ? "camera_serial_port" : "camera_udp_port"', "camera_serial_port"),
+    ('field("pan speed max", pan, "camera_pan_speed")', "camera_pan_speed"),
+    ('field("tilt speed max", tilt, "camera_tilt_speed")', "camera_tilt_speed"),
+    ('field("zoom speed max", zoom, "camera_zoom_speed")', "camera_zoom_speed"),
+    ('field("focus speed", focus, "camera_focus_speed")', "camera_focus_speed"),
+    ('field("multi-station", stationOn, "station_enabled")', "station_enabled"),
+    ('field("this Pi id", sid, "station_id")', "station_id"),
+    ('field("serial owner", owner, "station_owner")', "station_owner"),
+    ('field("serial host", host, "station_host")', "station_host"),
+    ('field("serial UDP port", sport, "station_port")', "station_port"),
+    ('field("listen host", listen, "station_listen")', "station_listen"),
+    ('field("hold seconds", hold, "station_hold")', "station_hold"),
+    ('field("enabled", webOn, "web_enabled")', "web_enabled"),
+    ('field("host", webHost, "web_host")', "web_host"),
+    ('field("port", webPort, "web_port")', "web_port"),
+    ('field("serial commands shown", serialLimit, "web_serial_limit")', "web_serial_limit"),
+    ('field("timeout seconds", timeout, "companion_timeout")', "companion_timeout"),
+    ('field("host", host, "companion_host")', "companion_host"),
+    ('field("port", port, "companion_port")', "companion_port"),
+    ('field("scheme", scheme, "companion_scheme")', "companion_scheme"),
+    ('field("authorization", authorization, "companion_authorization")', "companion_authorization"),
+    ('field("new connection", newConn, "companion_new_connection")', "companion_new_connection"),
+    (
+        'field("connection", connection, "companion_action_connection")',
+        "companion_action_connection",
+    ),
+    ('field("page", page, "companion_page")', "companion_page"),
+    ('field("row", row, "companion_row")', "companion_row"),
+    ('field("column", column, "companion_column")', "companion_column"),
+    ('field("endpoint", endpoint, "companion_endpoint")', "companion_endpoint"),
+    ('field("new action", newAction, "companion_new_action")', "companion_new_action"),
+    ('field("name", name, "button_name")', "button_name"),
+    ('field("code", code, "button_code")', "button_code"),
+    ('field("edge", edge, "button_edge")', "button_edge"),
+    ('field("kind", kindSelect, "button_kind")', "button_kind"),
+    ('field("PTZ action", ptzTarget, "button_ptz")', "button_ptz"),
+    ('field("Companion action", companionTarget, "button_companion")', "button_companion"),
+    ('field("camera", camera, "button_camera")', "button_camera"),
+    ('field("preset", preset, "button_preset")', "button_preset"),
+    ('field("pulse ms", pulse, "button_pulse")', "button_pulse"),
+    ('field("step", step, "button_step")', "button_step"),
+)
+
+
+def test_config_form_tooltips_cover_every_field_and_section(tmp_path):
+    path = tmp_path / "config.yaml"
+    path.write_text(EXAMPLE.read_text(encoding="utf-8"), encoding="utf-8")
+    live = LiveState(load_config(path), path)
+    httpd, port = _serve(live)
+    try:
+        page, css, script = _page_assets(port)
+        assert 'id="help-bubble"' in page
+        assert 'role="tooltip"' in page
+        assert 'data-help="section_config"' in page
+        assert 'data-help="advanced"' in page
+        assert 'data-help="yaml_editor"' in page
+        assert 'data-help="save_form"' in page
+        assert 'data-help="reload_form"' in page
+        assert 'data-help="save_yaml"' in page
+        assert 'data-help="reload_yaml"' in page
+        assert "help-tip" in css
+        assert "help-bubble" in css
+        assert "position: fixed" in css
+        assert "@media (max-width: 720px)" in css
+        assert "wireHelpTips" in script
+        assert "placeHelpBubble" in script
+        assert 'event.key === "Escape"' in script
+        assert "function field(label, input, helpKey)" in script
+        for key in FORM_HELP_KEYS:
+            assert f"{key}:" in script
+            assert f'data-help="{key}"' in page or f'"{key}"' in script
+        for snippet, key in FORM_FIELD_HELP:
+            assert snippet in script
+            assert f"{key}:" in script
+        assert 'setLegend(joy, "Joystick", "section_joystick")' in script
+        assert 'setLegend(serialBox, "Serial ports", "section_serial")' in script
+        assert 'setLegend(cameras, "Cameras and outputs", "section_cameras")' in script
+        assert 'setLegend(stationBox, "Station and serial owner", "section_station")' in script
+        assert 'setLegend(webBox, "Web", "section_web")' in script
+        assert 'setLegend(companionBox, "Companion", "section_companion")' in script
+        assert 'setLegend(buttonsBox, "Button bindings", "section_buttons")' in script
+        assert 'helpButton("section_axes", "Axes")' in script
+        assert 'pan: "axis_pan"' in script
+        assert 'tilt: "axis_tilt"' in script
+        assert 'zoom: "axis_zoom"' in script
+        combined = page + css + script
+        for needle in ("cdn.", "unpkg.com", "jsdelivr", "googleapis.com", "cdnjs."):
+            assert needle not in combined
+        assert "https://" not in combined
+        assert "http://" not in combined
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
 def test_debug_page_serves_local_stylesheet_and_script_without_cdn(tmp_path):
     path = tmp_path / "config.yaml"
     path.write_text(EXAMPLE.read_text(encoding="utf-8"), encoding="utf-8")

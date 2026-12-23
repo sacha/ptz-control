@@ -122,32 +122,49 @@ Only the latest commands are kept, up to the limit below.</p>
 </div>
 </div>
 <div id="tab-config" class="tab-panel hidden">
-<h2 id="config">Config</h2>
+<h2 id="config" class="section-heading">Config
+  <button type="button" class="help-tip" data-help="section_config"
+    aria-label="Help: Config" aria-expanded="false">?</button>
+</h2>
 <p class="note">Saving writes the same file the service loads,
 <code>/etc/ptz-controller/config.yaml</code>, and keeps it across reboot.
 The form is the normal editor. YAML comments are kept only when you save from
 advanced YAML mode.</p>
-<p>
+<p class="advanced-row">
   <label class="advanced-toggle"><input type="checkbox" id="advanced"> Advanced: edit YAML</label>
+  <button type="button" class="help-tip" data-help="advanced"
+    aria-label="Help: Advanced YAML" aria-expanded="false">?</button>
 </p>
 <div id="form-wrap">
   <form id="config-form"></form>
   <p class="form-actions">
     <button id="save-form" type="button">Save config</button>
+    <button type="button" class="help-tip" data-help="save_form"
+      aria-label="Help: Save config" aria-expanded="false">?</button>
     <button id="reload-form" type="button">Reload from disk</button>
+    <button type="button" class="help-tip" data-help="reload_form"
+      aria-label="Help: Reload form from disk" aria-expanded="false">?</button>
   </p>
 </div>
 <div id="yaml-wrap" class="hidden">
-  <p class="note">This is the service YAML. Saving replaces the file after validation.</p>
+  <p class="note yaml-note">This is the service YAML. Saving replaces the file after validation.
+    <button type="button" class="help-tip" data-help="yaml_editor"
+      aria-label="Help: YAML editor" aria-expanded="false">?</button>
+  </p>
   <textarea id="yaml" spellcheck="false"></textarea>
   <p class="form-actions">
     <button id="save-yaml" type="button">Save YAML</button>
+    <button type="button" class="help-tip" data-help="save_yaml"
+      aria-label="Help: Save YAML" aria-expanded="false">?</button>
     <button id="reload-yaml" type="button">Reload from disk</button>
+    <button type="button" class="help-tip" data-help="reload_yaml"
+      aria-label="Help: Reload YAML from disk" aria-expanded="false">?</button>
   </p>
 </div>
 </div>
 <p><span id="msg"></span></p>
 </main>
+<div id="help-bubble" class="help-bubble" role="tooltip" hidden></div>
 <script>window.PTZ_META = __META__;</script>
 <script src="/app.js"></script>
 </body>
