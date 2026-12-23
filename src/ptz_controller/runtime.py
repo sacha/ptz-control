@@ -18,7 +18,12 @@ def initial_camera(config: AppConfig) -> str | None:
 
 
 class LiveState:
-    def __init__(self, config: AppConfig, path: str | Path) -> None:
+    def __init__(
+        self,
+        config: AppConfig,
+        path: str | Path,
+        config_error: str | None = None,
+    ) -> None:
         self._lock = threading.Lock()
         self.config = config
         self.path = Path(path)
@@ -33,6 +38,8 @@ class LiveState:
         self.leases: list[dict] = []
         self.on_reload = None
         self.serial_monitor = SerialMonitor()
+        self.config_error = config_error
+        self.control_enabled = config_error is None
 
     def get_config(self) -> AppConfig:
         with self._lock:
@@ -65,9 +72,17 @@ class LiveState:
         with self._lock:
             self.config = config
             self.generation += 1
+            self.config_error = None
             ids = [camera.id for camera in config.cameras]
             if self.selected_camera not in ids:
                 self.selected_camera = ids[0] if ids else None
+
+    def mark_control_started(self, config: AppConfig) -> None:
+        with self._lock:
+            self.owns_serial = owns_serial(config)
+            self.started_station = config.station
+            self.control_enabled = True
+            self.config_error = None
 
     def restart_required(self) -> bool:
         with self._lock:
@@ -115,4 +130,6 @@ class LiveState:
                     config.station != self.started_station
                     or (config.web.enabled, config.web.host, config.web.port) != self.started_web
                 ),
+                "config_error": self.config_error,
+                "control_enabled": self.control_enabled,
             }
