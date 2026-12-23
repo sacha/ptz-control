@@ -30,9 +30,14 @@ DISCRETE_PTZ = {
     "home",
 }
 
+# Held locally. While down, a preset_recall press stores that same preset.
+# The modifier itself sends no camera command.
+MODIFIER_PTZ = {"preset_save"}
+
 # Actions a station may forward to the serial owner. select_camera stays on
 # the station that pressed the button. Lens directions travel inside motion
-# packets, not as actions.
+# packets, not as actions. preset_save stays on the station that holds it;
+# the converted store is what is forwarded.
 REMOTE_ACTIONS = frozenset(DISCRETE_PTZ)
 
 # Hollyland Astra P1 auto-tracking is intentionally not a button action.
@@ -78,6 +83,7 @@ class Dispatcher:
                 continue
             self._by_code[binding.code] = binding
         self._pulses: list[tuple[float, ButtonBinding]] = []
+        self._save_held: set[int] = set()
 
     def handle_key(self, code: int, value: int, now: float) -> None:
         # 2 is the kernel auto-repeat. A PTZ binding wants the real edges.
@@ -100,10 +106,19 @@ class Dispatcher:
         if binding.target in LENS_DIRECTION:
             self._lens_edge(binding, value, now)
             return
+        if binding.target in MODIFIER_PTZ:
+            self._modifier_edge(code, value)
+            return
         if value == 1 and binding.edge in {"press", "down"}:
             self._discrete(binding)
         elif value == 0 and binding.edge == "up":
             self._discrete(binding)
+
+    def _modifier_edge(self, code: int, value: int) -> None:
+        if value == 1:
+            self._save_held.add(code)
+        elif value == 0:
+            self._save_held.discard(code)
 
     def poll(self, now: float) -> None:
         pending: list[tuple[float, ButtonBinding]] = []
@@ -148,7 +163,10 @@ class Dispatcher:
         if name == "preset_store":
             hub.preset_store(binding.preset)
         elif name == "preset_recall":
-            hub.preset_recall(binding.preset)
+            if self._save_held:
+                hub.preset_store(binding.preset)
+            else:
+                hub.preset_recall(binding.preset)
         elif name == "preset_clear":
             hub.preset_clear(binding.preset)
         elif name == "wb_auto":

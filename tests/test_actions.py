@@ -4,7 +4,9 @@ from ptz_controller.actions import ButtonBinding, Dispatcher
 from ptz_controller.companion import CompanionAction, CompanionClient, CompanionConnection
 from ptz_controller.outputs import OutputHub
 from ptz_controller.protocols.pelco_d import PelcoD
+from ptz_controller.protocols.pelco_p import PelcoP
 from ptz_controller.protocols.visca import ViscaSerial
+from ptz_controller.protocols.visca_ip import ViscaIP
 
 
 class _Companion:
@@ -21,6 +23,12 @@ class _Hub:
 
     def preset_recall(self, preset):
         self.calls.append(("recall", preset))
+
+    def preset_store(self, preset):
+        self.calls.append(("store", preset))
+
+    def preset_clear(self, preset):
+        self.calls.append(("clear", preset))
 
     def set_iris(self, direction):
         self.calls.append(("iris", direction))
@@ -103,6 +111,119 @@ def test_preset_recall_and_iris_hold_and_focus_pulse():
         ("focus", 1),
         ("focus", 0),
     ]
+
+
+def _preset_dispatcher(hub):
+    return Dispatcher(
+        [
+            ButtonBinding("save", 40, "hold", "ptz:preset_save"),
+            ButtonBinding("recall", 41, "press", "ptz:preset_recall", preset=4),
+            ButtonBinding("store", 42, "press", "ptz:preset_store", preset=7),
+        ],
+        hub,
+        _Companion(),
+    )
+
+
+def test_preset_save_modifier_alone_sends_nothing():
+    hub = _Hub()
+    dispatcher = _preset_dispatcher(hub)
+    dispatcher.handle_key(40, 1, now=0)
+    dispatcher.handle_key(40, 0, now=0.1)
+    dispatcher.handle_key(40, 2, now=0.2)
+    assert hub.calls == []
+
+
+def test_preset_recall_without_modifier_recalls():
+    hub = _Hub()
+    dispatcher = _preset_dispatcher(hub)
+    dispatcher.handle_key(41, 1, now=0)
+    dispatcher.handle_key(41, 0, now=0.1)
+    assert hub.calls == [("recall", 4)]
+
+
+def test_preset_recall_while_save_held_stores_same_preset():
+    hub = _Hub()
+    dispatcher = _preset_dispatcher(hub)
+    dispatcher.handle_key(40, 1, now=0)
+    dispatcher.handle_key(41, 1, now=0.1)
+    dispatcher.handle_key(41, 0, now=0.2)
+    dispatcher.handle_key(40, 0, now=0.3)
+    assert hub.calls == [("store", 4)]
+
+
+def test_preset_recall_release_does_not_double_send():
+    hub = _Hub()
+    dispatcher = _preset_dispatcher(hub)
+    dispatcher.handle_key(41, 1, now=0)
+    dispatcher.handle_key(41, 0, now=0.1)
+    dispatcher.handle_key(40, 1, now=0.2)
+    dispatcher.handle_key(41, 1, now=0.3)
+    dispatcher.handle_key(41, 0, now=0.4)
+    dispatcher.handle_key(40, 0, now=0.5)
+    assert hub.calls == [("recall", 4), ("store", 4)]
+
+
+def test_explicit_preset_store_still_works_with_or_without_modifier():
+    hub = _Hub()
+    dispatcher = _preset_dispatcher(hub)
+    dispatcher.handle_key(42, 1, now=0)
+    dispatcher.handle_key(42, 0, now=0.1)
+    dispatcher.handle_key(40, 1, now=0.2)
+    dispatcher.handle_key(42, 1, now=0.3)
+    dispatcher.handle_key(42, 0, now=0.4)
+    dispatcher.handle_key(40, 0, now=0.5)
+    assert hub.calls == [("store", 7), ("store", 7)]
+
+
+class _ViscaIPSocket:
+    def __init__(self):
+        self.sent = []
+
+    def sendto(self, data, address):
+        self.sent.append(bytes(data))
+
+    def close(self):
+        return None
+
+
+def test_save_modifier_uses_existing_preset_store_on_every_protocol():
+    pelco_d = PelcoD(address=1, writer=(pelco_d_frames := []).append)
+    pelco_p = PelcoP(address=1, writer=(pelco_p_frames := []).append)
+    visca = ViscaSerial(address=1, writer=(visca_frames := []).append)
+    visca_ip_sock = _ViscaIPSocket()
+    visca_ip = ViscaIP("192.0.2.40", 52381, socket_factory=lambda: visca_ip_sock)
+    visca_ip.start()
+    hub = OutputHub([pelco_d, pelco_p, visca, visca_ip])
+    dispatcher = Dispatcher(
+        [
+            ButtonBinding("save", 40, "hold", "ptz:preset_save"),
+            ButtonBinding("recall", 41, "press", "ptz:preset_recall", preset=1),
+        ],
+        hub,
+        _Companion(),
+    )
+    dispatcher.handle_key(41, 1, now=0)
+    dispatcher.handle_key(41, 0, now=0.1)
+    dispatcher.handle_key(40, 1, now=0.2)
+    dispatcher.handle_key(41, 1, now=0.3)
+    dispatcher.handle_key(41, 0, now=0.4)
+    dispatcher.handle_key(40, 0, now=0.5)
+    assert pelco_d_frames == [
+        bytes.fromhex("ff010007000109"),
+        bytes.fromhex("ff010003000105"),
+    ]
+    assert pelco_p_frames == [
+        bytes.fromhex("a00000070001af09"),
+        bytes.fromhex("a00000030001af0d"),
+    ]
+    assert visca_frames == [
+        bytes.fromhex("8101043f0201ff"),
+        bytes.fromhex("8101043f0101ff"),
+    ]
+    assert visca_ip_sock.sent[0] == bytes.fromhex("020000010000000001")
+    assert visca_ip_sock.sent[1][8:] == bytes.fromhex("8101043f0201ff")
+    assert visca_ip_sock.sent[2][8:] == bytes.fromhex("8101043f0101ff")
 
 
 def test_http_client_posts_documented_press_path():

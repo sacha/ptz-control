@@ -39,6 +39,8 @@ def test_debug_page_saves_yaml_and_center(tmp_path):
         assert "Advanced: edit YAML" in page
         assert "Save config" in page
         assert 'id="config-form"' in page
+        assert '"preset_save"' in page
+        assert '"preset_actions": ["preset_clear", "preset_recall", "preset_store"]' in page
         ports = json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/api/serial-ports"))
         match = next(item for item in ports if item["path"] == "/dev/ttyUSB0")
         if match["available"] is False:
