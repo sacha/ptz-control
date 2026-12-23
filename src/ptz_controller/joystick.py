@@ -7,16 +7,267 @@ live values so the numbers in config.yaml come from this machine.
 from __future__ import annotations
 
 import errno
+import glob
 import os
 import select
 import stat
+from collections.abc import Iterable
 from pathlib import Path
 
 from ptz_controller.config import JoystickConfig
+from ptz_controller.panel_controls import is_farm_sim_side_panel
 
 
 class DeviceNotFound(Exception):
     pass
+
+
+def list_joysticks() -> list[dict[str, str | int | bool | None]]:
+    """USB joystick event devices currently present. Prefer stable by-id paths."""
+
+    found: list[dict[str, str | int | bool | None]] = []
+    seen_paths: set[str] = set()
+    seen_targets: set[str] = set()
+
+    def add(item: dict[str, str | int | bool | None]) -> None:
+        path = str(item["path"])
+        if path in seen_paths:
+            return
+        seen_paths.add(path)
+        target = item.get("target")
+        if isinstance(target, str) and target:
+            seen_targets.add(target)
+        found.append(item)
+
+    by_id = _input_by_id_root()
+    if by_id.is_dir():
+        for entry in sorted(by_id.iterdir()):
+            if not _is_joystick_by_id(entry.name):
+                continue
+            try:
+                target = str(entry.resolve())
+            except OSError:
+                target = ""
+            add(_joystick_choice(str(entry), target or None))
+
+    for path in _event_nodes():
+        if path in seen_paths or path in seen_targets:
+            continue
+        info = _read_device_info(path)
+        if info is None or not info["joystick"]:
+            continue
+        add(_joystick_choice(path, path, info))
+    return found
+
+
+def joystick_choices(configured: str | None) -> list[dict[str, str | int | bool | None]]:
+    """Detected joysticks, plus a configured path that is currently unplugged."""
+
+    detected = list_joysticks()
+    available: set[str] = set()
+    for item in detected:
+        available.add(str(item["path"]))
+        target = item.get("target")
+        if isinstance(target, str) and target:
+            available.add(target)
+    choices = list(detected)
+    if configured and configured not in available:
+        choices.append(
+            {
+                "path": configured,
+                "label": f"{configured} (unavailable)",
+                "name": None,
+                "vendor": None,
+                "product": None,
+                "usb_id": None,
+                "target": None,
+                "available": False,
+                "panel": _by_id_path_is_panel(configured),
+            }
+        )
+    return choices
+
+
+def configured_joystick_is_panel(
+    path: str | None,
+    name_contains: str | None,
+    detected: Iterable[dict[str, str | int | bool | None]] | None = None,
+) -> bool:
+    """True when the configured or matching connected joystick is the Farm Sim panel.
+
+    Identity comes from the device name or USB id. A typed path is only used to
+    find that device; it is not itself treated as the model.
+    """
+
+    devices = list(detected) if detected is not None else list_joysticks()
+    matched = _configured_devices(path, name_contains, devices)
+    if matched:
+        return any(_choice_is_panel(item) for item in matched)
+    if path and _by_id_path_is_panel(path):
+        return True
+    if path and any(
+        item.get("available") is not False
+        and (item.get("path") == path or item.get("target") == path)
+        for item in devices
+    ):
+        return False
+    needle = (name_contains or "").strip()
+    if not needle:
+        return False
+    return needle.lower() in "mad catz saitek side panel control deck"
+
+
+def _configured_devices(
+    path: str | None,
+    name_contains: str | None,
+    devices: list[dict[str, str | int | bool | None]],
+) -> list[dict[str, str | int | bool | None]]:
+    if path:
+        matched = []
+        for item in devices:
+            if item.get("available") is False:
+                continue
+            if item.get("path") == path or item.get("target") == path:
+                matched.append(item)
+        return matched
+    needle = (name_contains or "").strip().lower()
+    if not needle:
+        return []
+    matched = []
+    for item in devices:
+        if item.get("available") is False:
+            continue
+        name = item.get("name")
+        if isinstance(name, str) and needle in name.lower():
+            matched.append(item)
+    return matched
+
+
+def _choice_is_panel(item: dict[str, str | int | bool | None]) -> bool:
+    vendor = item.get("vendor")
+    product = item.get("product")
+    name = item.get("name")
+    if item.get("panel") is True:
+        return True
+    return is_farm_sim_side_panel(
+        name=name if isinstance(name, str) else None,
+        vendor=vendor if isinstance(vendor, int) else None,
+        product=product if isinstance(product, int) else None,
+    )
+
+
+def _joystick_choice(
+    path: str,
+    target: str | None,
+    info: dict[str, str | int | bool | None] | None = None,
+) -> dict[str, str | int | bool | None]:
+    details = info if info is not None else _read_device_info(target or path)
+    name = None if details is None else details.get("name")
+    vendor = None if details is None else details.get("vendor")
+    product = None if details is None else details.get("product")
+    usb_id = None
+    if isinstance(vendor, int) and isinstance(product, int):
+        usb_id = f"{vendor:04x}:{product:04x}"
+    panel = is_farm_sim_side_panel(
+        name=name if isinstance(name, str) else None,
+        vendor=vendor if isinstance(vendor, int) else None,
+        product=product if isinstance(product, int) else None,
+    )
+    shown_name = name if isinstance(name, str) and name else None
+    if not shown_name:
+        shown_name = _by_id_display_name(path) or "Joystick"
+        if not panel:
+            panel = is_farm_sim_side_panel(name=shown_name)
+    location = path if not target or target == path else f"{path} ({target})"
+    usb = f" USB {usb_id}" if usb_id else ""
+    return {
+        "path": path,
+        "label": f"{shown_name}{usb} — {location}",
+        "name": name if isinstance(name, str) else shown_name if shown_name != "Joystick" else None,
+        "vendor": vendor if isinstance(vendor, int) else None,
+        "product": product if isinstance(product, int) else None,
+        "usb_id": usb_id,
+        "target": target,
+        "available": True,
+        "panel": panel,
+    }
+
+
+def _by_id_display_name(path: str) -> str | None:
+    base = os.path.basename(path)
+    if not _is_joystick_by_id(base):
+        return None
+    stem = base[: -len("-event-joystick")]
+    if stem.startswith("usb-"):
+        stem = stem[4:]
+    return stem.replace("_", " ").strip() or None
+
+
+def _by_id_path_is_panel(path: str) -> bool:
+    hint = _by_id_display_name(path)
+    return bool(hint) and is_farm_sim_side_panel(name=hint)
+
+
+def _input_by_id_root() -> Path:
+    return Path("/dev/input/by-id")
+
+
+def _is_joystick_by_id(name: str) -> bool:
+    return name.endswith("-event-joystick")
+
+
+def _event_nodes() -> list[str]:
+    return sorted(glob.glob("/dev/input/event*"))
+
+
+def _read_device_info(path: str) -> dict[str, str | int | bool | None] | None:
+    try:
+        import evdev
+        from evdev import ecodes
+    except ImportError:
+        return None
+    try:
+        device = evdev.InputDevice(path)
+    except (OSError, PermissionError):
+        return None
+    try:
+        caps = device.capabilities()
+        info = device.info
+        return {
+            "name": device.name,
+            "vendor": int(info.vendor),
+            "product": int(info.product),
+            "joystick": _looks_like_joystick(caps, ecodes),
+        }
+    except (OSError, PermissionError):
+        return None
+    finally:
+        device.close()
+
+
+def _looks_like_joystick(caps: dict, ecodes) -> bool:
+    if ecodes.EV_ABS not in caps:
+        return False
+    keys = set()
+    for entry in caps.get(ecodes.EV_KEY, []):
+        keys.add(_capability_code(entry))
+    joystick_keys = {
+        getattr(ecodes, "BTN_JOYSTICK", 0x120),
+        getattr(ecodes, "BTN_GAMEPAD", 0x130),
+        getattr(ecodes, "BTN_TRIGGER", 0x120),
+    }
+    if keys & joystick_keys:
+        return True
+    axes = {_capability_code(entry) for entry in caps.get(ecodes.EV_ABS, [])}
+    stick_axes = {
+        ecodes.ABS_X,
+        ecodes.ABS_Y,
+        ecodes.ABS_Z,
+        ecodes.ABS_RX,
+        ecodes.ABS_RY,
+        ecodes.ABS_RZ,
+    }
+    return bool(axes & stick_axes)
 
 
 def dump_devices(only_path: str | None = None) -> int:

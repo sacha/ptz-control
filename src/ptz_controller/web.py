@@ -18,6 +18,8 @@ from ptz_controller.config import (
     save_config_text,
     update_axis_center,
 )
+from ptz_controller.joystick import configured_joystick_is_panel, joystick_choices
+from ptz_controller.panel_controls import panel_code_labels, panel_gui_payload
 from ptz_controller.runtime import LiveState
 from ptz_controller.serial_port import serial_port_choices
 
@@ -60,6 +62,7 @@ PAGE = """<!DOCTYPE html>
   nav button.tab { margin: 0 0.4rem 0 0; padding: 0.35rem 0.7rem; }
   nav button.tab.active { font-weight: 700; border-bottom: 2px solid #333; }
   .mono { font-family: ui-monospace, monospace; font-size: 0.85rem; }
+  .control-label { color: #333; margin-left: 0.35rem; }
 </style>
 </head>
 <body>
@@ -142,6 +145,8 @@ const META = __META__;
 let state = null;
 let config = null;
 let serialPorts = [];
+let joysticks = [];
+let joystickPanel = false;
 function cell(text) {
   const td = document.createElement("td");
   td.textContent = text == null ? "" : String(text);
@@ -249,6 +254,112 @@ function serialPortChoices(current) {
   }
   return choices;
 }
+function controlLabel(code) {
+  if (!joystickPanel || code == null || code === "") return "";
+  const labels = (META.panel && META.panel.labels) || {};
+  const key = String(code).trim();
+  return labels[key] || labels[key.toUpperCase()] || "";
+}
+function codeWithLabel(code, panel) {
+  const show = panel == null ? joystickPanel : panel;
+  const labels = (META.panel && META.panel.labels) || {};
+  const key = code == null ? "" : String(code).trim();
+  const label = show && key ? (labels[key] || labels[key.toUpperCase()] || "") : "";
+  if (code == null || code === "") return "";
+  return label ? String(code) + " — " + label : String(code);
+}
+function liveControlLabel(code, panel) {
+  if (!panel || code == null || code === "") return "";
+  const labels = (META.panel && META.panel.labels) || {};
+  const key = String(code).trim();
+  return labels[key] || labels[key.toUpperCase()] || "";
+}
+function selectedJoystickIsPanel(path, nameContains) {
+  const current = path || "";
+  const needle = String(nameContains || "").trim().toLowerCase();
+  const known = String((META.panel && META.panel.device_name) || "").toLowerCase();
+  if (current) {
+    const match = joysticks.find(item => item.path === current || item.target === current);
+    if (match && match.available !== false) return !!match.panel;
+    if (match && match.panel) return true;
+    return !!needle && !!known && known.includes(needle);
+  }
+  if (!needle) return false;
+  const named = joysticks.filter(item => {
+    const name = String(item.name || "").toLowerCase();
+    return item.available !== false && name.includes(needle);
+  });
+  if (named.length) return named.some(item => item.panel);
+  return !!known && known.includes(needle);
+}
+function refreshJoystickPanelFlag() {
+  const pathEl = document.getElementById("joy-path");
+  const nameEl = document.getElementById("joy-name");
+  joystickPanel = selectedJoystickIsPanel(
+    pathEl ? pathEl.value : ((config && config.joystick && config.joystick.path) || ""),
+    nameEl ? nameEl.value : ((config && config.joystick && config.joystick.name_contains) || "")
+  );
+}
+function attachControlLabel(input) {
+  const hint = document.createElement("span");
+  hint.className = "control-label";
+  hint.dataset.forCode = "1";
+  const sync = () => {
+    hint.textContent = controlLabel(input.value);
+  };
+  input.addEventListener("input", sync);
+  input.addEventListener("change", sync);
+  sync();
+  return hint;
+}
+function joystickChoices(current) {
+  const choices = joysticks.slice();
+  const seen = new Set();
+  const available = new Set();
+  for (const item of choices) {
+    seen.add(item.path);
+    if (item.available !== false) available.add(item.path);
+    if (item.target) {
+      seen.add(item.target);
+      available.add(item.target);
+    }
+  }
+  if (current && !seen.has(current)) {
+    choices.push({
+      path: current,
+      label: current + " (unavailable)",
+      available: false,
+      panel: false
+    });
+  } else if (current && !choices.some(item => item.path === current)) {
+    choices.push({
+      path: current,
+      label: available.has(current) ? current : current + " (unavailable)",
+      available: available.has(current),
+      panel: false
+    });
+  }
+  return choices;
+}
+function joystickSelect(current) {
+  const select = document.createElement("select");
+  select.id = "joy-path";
+  const empty = document.createElement("option");
+  empty.value = "";
+  empty.textContent = "Match by name";
+  select.append(empty);
+  const choices = joystickChoices(current);
+  for (const choice of choices) {
+    const item = document.createElement("option");
+    item.value = choice.path;
+    item.textContent = choice.available === false
+      ? ((choice.name ? choice.name + " — " : "") + choice.path + " (unavailable)")
+      : (choice.label || choice.path);
+    select.append(item);
+  }
+  select.value = current || "";
+  return select;
+}
 function portSelect(current) {
   const select = document.createElement("select");
   select.dataset.field = "port";
@@ -324,13 +435,18 @@ function render() {
     configError.textContent = "";
   }
   document.getElementById("camera").textContent = state.selected_camera || "none";
+  const livePanel = !!(state.joystick && state.joystick.panel);
   const axes = document.getElementById("axes");
   axes.replaceChildren();
   for (const name of ["pan", "tilt", "zoom"]) {
     const axis = state.axes[name];
     const row = document.createElement("tr");
+    const axisLabel = livePanel
+      ? [liveControlLabel(axis.code, livePanel), liveControlLabel(axis.fine_code, livePanel)]
+        .filter(Boolean).join(" / ")
+      : "";
     row.append(
-      cell(name),
+      cell(axisLabel ? name + " — " + axisLabel : name),
       cell(axis.fine ? "fine" : "coarse"),
       cell(axis.raw),
       cell(axis.fine_raw),
@@ -359,7 +475,7 @@ function render() {
     const row = document.createElement("tr");
     row.append(
       cell(button.name),
-      cell(button.code),
+      cell(codeWithLabel(button.code, livePanel)),
       cell(button.value ? "down" : "up"),
       cell(button.action)
     );
@@ -428,14 +544,20 @@ function axisFields(name, axis) {
   box.append(legend);
   const code = textInput(axis.code, {dataset: {field: "code"}});
   const fineCode = textInput(axis.fine_code, {dataset: {field: "fine_code"}});
+  const codeHint = attachControlLabel(code);
+  const fineHint = attachControlLabel(fineCode);
   const invert = checkbox(axis.invert);
   invert.dataset.field = "invert";
   const center = numberInput(axis.center, {dataset: {field: "center"}});
   const deadzone = numberInput(axis.deadzone, {dataset: {field: "deadzone"}, step: "0.01"});
   const expo = numberInput(axis.expo, {dataset: {field: "expo"}, step: "0.01"});
+  const coarseField = field("coarse code", code);
+  coarseField.append(codeHint);
+  const fineField = field("fine code", fineCode);
+  fineField.append(fineHint);
   box.append(
-    field("coarse code", code),
-    field("fine code", fineCode),
+    coarseField,
+    fineField,
     field("invert", invert),
     field("center", center),
     field("deadzone", deadzone),
@@ -578,6 +700,7 @@ function buttonCard(binding, index) {
   const target = parts[1] || "home";
   const name = textInput(binding.name, {dataset: {field: "name"}});
   const code = textInput(binding.code, {dataset: {field: "code"}});
+  const codeHint = attachControlLabel(code);
   const edge = selectInput(["press", "down", "up", "hold"], binding.edge || "press");
   edge.dataset.field = "edge";
   const kindSelect = selectInput(["ptz", "companion"], kind);
@@ -594,9 +717,11 @@ function buttonCard(binding, index) {
   const preset = numberInput(binding.preset, {dataset: {field: "preset"}});
   const pulse = numberInput(binding.pulse_ms, {dataset: {field: "pulse_ms"}});
   const step = numberInput(binding.step, {dataset: {field: "step"}});
+  const codeField = field("code", code);
+  codeField.append(codeHint);
   card.append(
     field("name", name),
-    field("code", code),
+    codeField,
     field("edge", edge),
     field("kind", kindSelect),
     field("PTZ action", ptzTarget),
@@ -648,13 +773,49 @@ function renderForm() {
   const joy = document.createElement("fieldset");
   joy.innerHTML = "<legend>Joystick</legend>";
   const nameContains = textInput(joystick.name_contains, {id: "joy-name"});
-  const path = textInput(joystick.path, {id: "joy-path"});
+  const path = joystickSelect(joystick.path);
   const repeat = numberInput(joystick.repeat_hz, {id: "joy-repeat"});
+  const joyNote = document.createElement("p");
+  joyNote.className = "note";
+  joyNote.textContent = "The joystick list shows devices currently plugged into this Pi, "
+    + "with the device name. An unplugged configured joystick stays in this list, "
+    + "marked unavailable, and is not removed from the config.";
   joy.append(
+    joyNote,
     field("name contains", nameContains),
-    field("path", path),
+    field("joystick", path),
     field("repeat Hz", repeat)
   );
+  const panelNote = document.createElement("p");
+  panelNote.className = "note";
+  panelNote.id = "panel-controls-note";
+  joy.append(panelNote);
+  function syncPanelUi() {
+    refreshJoystickPanelFlag();
+    const show = joystickPanel;
+    panelNote.hidden = !show;
+    if (show && META.panel) {
+      const right = META.panel.right_button || {};
+      panelNote.textContent = (META.panel.name || "Side panel") + " controls are labeled "
+        + "next to matching codes. " + (right.note || "");
+    } else {
+      panelNote.textContent = "";
+    }
+    for (const hint of joy.querySelectorAll(".control-label")) {
+      const input = hint.parentElement && hint.parentElement.querySelector("input");
+      hint.textContent = input ? controlLabel(input.value) : "";
+    }
+    const form = document.getElementById("config-form");
+    if (form) {
+      for (const hint of form.querySelectorAll("[data-button] .control-label")) {
+        const input = hint.parentElement && hint.parentElement.querySelector('[data-field="code"]');
+        hint.textContent = input ? controlLabel(input.value) : "";
+      }
+    }
+  }
+  path.addEventListener("change", syncPanelUi);
+  nameContains.addEventListener("input", syncPanelUi);
+  refreshJoystickPanelFlag();
   const axisNote = document.createElement("p");
   axisNote.className = "note";
   axisNote.textContent = "Each of pan, tilt, and zoom has a coarse code and a fine code. "
@@ -848,6 +1009,11 @@ function renderForm() {
   });
   buttonsBox.append(addButton);
   form.append(buttonsBox);
+  const pathEl = document.getElementById("joy-path");
+  const nameEl = document.getElementById("joy-name");
+  if (pathEl && nameEl) {
+    pathEl.dispatchEvent(new Event("change"));
+  }
 }
 function collectAxis(box) {
   const code = parseCode(box.querySelector('[data-field="code"]').value);
@@ -1009,8 +1175,23 @@ async function loadSerialPorts() {
     serialPorts = [];
   }
 }
+async function loadJoysticks() {
+  try {
+    const response = await fetch("/api/joysticks");
+    if (!response.ok) {
+      joysticks = [];
+      return;
+    }
+    const payload = await response.json();
+    joysticks = payload.choices || [];
+    joystickPanel = !!payload.panel;
+  } catch (err) {
+    joysticks = [];
+  }
+}
 async function loadForm() {
   await loadSerialPorts();
+  await loadJoysticks();
   const response = await fetch("/api/config.json");
   if (!response.ok) {
     const detail = (await response.text()).replace(/\.*$/, "");
@@ -1132,6 +1313,7 @@ def page_html() -> str:
         "preset_actions": list(PRESET_ACTIONS),
         "endpoints": list(ENDPOINTS),
         "serial_limits": list(SERIAL_LIMITS),
+        "panel": panel_gui_payload(),
     }
     return PAGE.replace("__META__", json.dumps(meta))
 
@@ -1166,7 +1348,18 @@ def _handler(live: LiveState):
             if path == "/":
                 self._send(200, "text/html; charset=utf-8", page_html())
             elif path == "/api/state":
-                body = json.dumps(live.snapshot()).encode("utf-8")
+                snapshot = live.snapshot()
+                current = live.get_config()
+                panel = configured_joystick_is_panel(
+                    current.joystick.path, current.joystick.name_contains
+                )
+                snapshot["joystick"] = {
+                    "path": current.joystick.path,
+                    "name_contains": current.joystick.name_contains,
+                    "panel": panel,
+                    "labels": panel_code_labels() if panel else {},
+                }
+                body = json.dumps(snapshot).encode("utf-8")
                 self._send(200, "application/json", body)
             elif path == "/api/config":
                 try:
@@ -1194,6 +1387,17 @@ def _handler(live: LiveState):
                         "owns_serial": live.owns_serial,
                         "limit": limit,
                         "events": events,
+                    }
+                ).encode("utf-8")
+                self._send(200, "application/json", body)
+            elif path == "/api/joysticks":
+                current = live.get_config()
+                body = json.dumps(
+                    {
+                        "choices": joystick_choices(current.joystick.path),
+                        "panel": configured_joystick_is_panel(
+                            current.joystick.path, current.joystick.name_contains
+                        ),
                     }
                 ).encode("utf-8")
                 self._send(200, "application/json", body)

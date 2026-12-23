@@ -1,9 +1,10 @@
 # ptz-controller example. Installed at /etc/ptz-controller/config.yaml.
 #
-# Axis and button codes are NOT filled in. No published Linux evdev map for the
-# Logitech G Farm Sim / Saitek Heavy Equipment side panel was found. The USB id
-# 0738:2218 (Mad Catz "Saitek Side Panel Control Deck", SDL usb_ids.h
-# USB_PRODUCT_MADCATZ_SAITEK_SIDE_PANEL_CONTROL_DECK) only identifies the device.
+# Axis and button codes are NOT filled in here. Measured control codes for the
+# Logitech G Farm Sim Vehicle Side Panel are in
+# src/ptz_controller/data/logitech-g-farm-sim-side-panel.yaml.
+# The USB id 0738:2218 (Mad Catz "Saitek Side Panel Control Deck", SDL usb_ids.h
+# USB_PRODUCT_MADCATZ_SAITEK_SIDE_PANEL_CONTROL_DECK) identifies the device.
 #
 # On the Pi:
 #   ptz-controller --dump-devices
