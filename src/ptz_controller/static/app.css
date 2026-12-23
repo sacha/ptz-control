@@ -450,6 +450,93 @@ body.binding-dragging .drag-handle { cursor: grabbing; }
   font-weight: 600;
 }
 
+.advanced-row,
+.section-heading,
+.section-legend,
+.card-title,
+.yaml-note,
+.form-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem 0.45rem;
+}
+
+.advanced-row { flex-wrap: nowrap; }
+
+.axis-note .help-tip {
+  display: inline-flex;
+  vertical-align: middle;
+  margin-left: 0.2rem;
+}
+
+.section-heading,
+h2.section-heading {
+  margin: 0 0 0.45rem;
+}
+
+.field-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.28rem;
+  min-width: 0;
+}
+
+.field-name {
+  min-width: 0;
+}
+
+.help-tip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 1.15rem;
+  height: 1.15rem;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: var(--paper-2);
+  color: var(--teal-deep);
+  font: inherit;
+  font-size: 0.72rem;
+  font-weight: 700;
+  line-height: 1;
+  cursor: help;
+}
+
+.help-tip:hover,
+.help-tip:focus-visible,
+.help-tip[aria-expanded="true"] {
+  background: var(--teal);
+  border-color: var(--teal-deep);
+  color: #fff;
+}
+
+.help-bubble {
+  position: fixed;
+  z-index: 60;
+  max-width: min(22rem, calc(100vw - 1.2rem));
+  padding: 0.65rem 0.75rem;
+  border-radius: var(--radius-sm);
+  background: var(--header);
+  color: #f4efe6;
+  box-shadow: var(--shadow-lift);
+  font-size: 0.86rem;
+  font-weight: 500;
+  line-height: 1.4;
+  pointer-events: none;
+}
+
+.help-bubble[hidden] { display: none !important; }
+
+.card-title {
+  margin: 0 0 0.35rem;
+  font-weight: 700;
+  color: var(--header);
+}
+
 @media (max-width: 720px) {
   .app-header {
     padding: 0.8rem 0.9rem;
@@ -487,7 +574,25 @@ body.binding-dragging .drag-handle { cursor: grabbing; }
     margin-right: 0;
   }
 
+  label.advanced-toggle {
+    width: auto;
+    flex: 1 1 auto;
+  }
+
   .camera-chip { white-space: normal; }
 
   th, td { padding: 0.45rem 0.5rem; }
+
+  .help-tip {
+    width: 1.5rem;
+    height: 1.5rem;
+    font-size: 0.84rem;
+  }
+
+  .help-bubble {
+    max-width: calc(100vw - 1rem);
+    font-size: 0.92rem;
+  }
+
+  .form-actions .help-tip { margin-right: 0.35rem; }
 }

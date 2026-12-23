@@ -19,10 +19,191 @@ function cell(text) {
 function setMsg(text) {
   document.getElementById("msg").textContent = text;
 }
-function field(label, input) {
+const HELP = {
+  section_config: "This form edits every setting the service loads. Save writes /etc/ptz-controller/config.yaml. Hover or tap a question mark for that field. On a narrow screen, tap the question mark to open the note and tap elsewhere to close it.",
+  advanced: "Opens the raw YAML for the same file. Use this to repair an invalid file, keep comments, or change a code the form shows as a plain value. Saving YAML replaces the file after validation. A later form save rewrites the YAML and drops comments.",
+  yaml_editor: "This is the service YAML. Saving validates the text, replaces the file, and reloads joystick, camera, serial, station, and button settings. Comments are kept. Web bind changes still need a restart.",
+  save_form: "Validates the form and writes the config file. Joystick, camera, serial, station, Companion, and button changes apply in the running service. A change to web enabled, host, or port is saved and takes effect after a restart.",
+  reload_form: "Reloads the form from the file on disk and discards unsaved edits in the form.",
+  save_yaml: "Validates this YAML, replaces the config file, and reloads the running service. Comments in the text are kept.",
+  reload_yaml: "Reloads the YAML editor from the file on disk and discards unsaved YAML edits.",
+  section_joystick: "Chooses which USB joystick this Pi reads. The list shows devices plugged in now, with the device name. An unplugged configured joystick stays in the list, marked unavailable, and is not removed from the config.",
+  joy_name: "Case-insensitive substring of the evdev device name. Used when joystick is set to Match by name. Prefer a by-id path if more than one device matches, because event numbers change across boots.",
+  joy_path: "Evdev path of the joystick. A chosen path wins over the name match. Match by name uses name contains. A configured path that is unplugged stays selected and is marked unavailable.",
+  joy_repeat: "How often, in hertz, to resend pan, tilt, and zoom while the stick is held, and to resend a held iris or focus drive. Must be a positive number. Default 10.",
+  section_axes: "Each of pan, tilt, and zoom has a coarse code and a fine code. Fine motion is half of coarse at the same deflection. The right stick button has no code of its own; it only toggles the stick between ABS_X/ABS_Y/ABS_Z (blue) and ABS_RX/ABS_RY/ABS_RZ (red). Either set can be coarse or fine.",
+  axis_pan: "Pan is left and right. Positive pan is camera right. Set invert if the live value moves the wrong way.",
+  axis_tilt: "Tilt is up and down. Positive tilt is camera up. Set invert if the live value moves the wrong way.",
+  axis_zoom: "Zoom is the twist axis on the side panel. Positive zoom is tele. Set invert if the live value moves the wrong way.",
+  axis_coarse: "Evdev axis used for normal speed. Type a decimal code or a name such as ABS_X. Empty disables the coarse axis. On the Farm Sim side panel, pick the mapped control name. A code must not be reused by another axis.",
+  axis_fine: "Evdev axis used for slower motion. Fine speed is half of coarse. Empty disables the fine axis. Fine code must differ from the coarse code on the same axis.",
+  axis_invert: "Flips the sign of this axis before deadzone and expo. Use it when deflecting the stick moves the camera the wrong way.",
+  axis_center: "Raw evdev value that means stopped. Empty uses the midpoint of the kernel min and max. Set center from raw on the Joystick tab writes the resting value here and leaves the rest of the file in place.",
+  axis_deadzone: "Fraction of half the reported range, from 0 up to but not including 1. Applied after the value is shifted so center reads as 0. A resting stick inside the deadzone is stopped. Default 0.08, or 0.10 for zoom.",
+  axis_expo: "Curve after the deadzone is scaled out. 0 is linear. 1 is a cubic curve that keeps small deflections slower. Range 0 to 1. Default 0.3, or 0.2 for zoom.",
+  section_serial: "USB serial adapters used by Pelco-D, Pelco-P, and VISCA serial cameras. Baud is set once per port. Cameras that share a port use that rate. An unplugged port stays in this list, marked unavailable, and can still be edited. Two protocols cannot share one port.",
+  serial_port: "Device path of the USB serial adapter. Prefer a /dev/serial/by-id path when you have one. The dropdown lists adapters plugged into this Pi.",
+  serial_baud: "Bits per second for this port. Pelco-D default is 2400. Pelco-P default is 4800. VISCA serial default is 9600. Match the camera. Must be a positive integer.",
+  section_cameras: "Cameras this station can select. Put the same list on every Pi. Only the serial owner opens the adapter and sends VISCA-over-IP. A command goes to the camera selected on that station.",
+  default_camera: "Camera selected when the service starts. Empty uses the first camera id in the list.",
+  camera_id: "Name of this camera, 1 to 32 letters, digits, dot, underscore, or hyphen. Button bindings and default camera use this id. Each id must be unique.",
+  camera_protocol: "pelco_d, pelco_p, visca_serial, or visca_ip. Serial protocols use address plus a serial port. visca_ip uses host and UDP port. Changing protocol rebuilds the fields that protocol needs.",
+  camera_address: "Camera address on the serial bus. Pelco-D is 1 to 255. Pelco-P is 1 to 32; the wire byte is this number minus 1. VISCA serial is 1 to 7.",
+  camera_host: "IPv4 address or hostname of a VISCA-over-IP camera. The Hollyland Astra P1 uses this protocol. 192.0.2.40 is a documentation address, not a camera on your LAN.",
+  camera_serial_port: "Serial port this camera uses. Baud comes from the Serial ports section. Two addresses of one protocol can share a port. Two protocols cannot.",
+  camera_udp_port: "UDP port of a VISCA-over-IP camera. Sony VISCA-over-IP uses 52381. Range 1 to 65535.",
+  camera_pan_speed: "Top pan speed sent to the camera. Pelco-D and Pelco-P default 63, range 1 to 64. VISCA default 24, range 1 to 127. Empty keeps the protocol default.",
+  camera_tilt_speed: "Top tilt speed sent to the camera. Pelco-D and Pelco-P default 63, range 1 to 63. VISCA default 20, range 1 to 127. Empty keeps the protocol default.",
+  camera_zoom_speed: "Top zoom speed sent to the camera. Pelco-D and Pelco-P default 3, range 0 to 3. VISCA default 7, range 0 to 7. Empty keeps the protocol default.",
+  camera_focus_speed: "Pelco-D and Pelco-P focus speed, 0 to 3. Default 2. Hidden for VISCA, which has no separate focus-speed field here.",
+  section_station: "Several Pis can share the cameras. Each reads its own joystick. One Pi has the USB RS-485 adapter. The others send camera commands to that owner over UDP. Leave multi-station off for a single Pi that owns the adapter and does not listen for other stations.",
+  station_enabled: "Turn on when more than one Pi shares the cameras. Off omits the station block: this Pi owns the adapter and does not listen for other stations.",
+  station_id: "This Pi's name, 1 to 32 letters, digits, dot, underscore, or hyphen. Copy the same file to every Pi and change only this id.",
+  station_owner: "Id of the Pi that has the USB RS-485 adapter. That Pi is the only process that writes serial frames or VISCA-over-IP.",
+  station_host: "Address the other Pis use to reach the serial owner. On the owner's own file, use the address the others can route to, so the file can be copied and only id changes.",
+  station_port: "UDP port the serial owner binds. Default 47000. Range 1 to 65535. Keep this port on the LAN.",
+  station_listen: "Address the owner binds. Default 0.0.0.0. Other Pis bind an ephemeral port on this host for replies.",
+  station_hold: "How long a station keeps a camera after its last active packet, in seconds. Default 0.4. Range 0.05 to 30. The hold keeps a resting stick from cancelling the station that is still moving.",
+  section_web: "LAN debug page. No password. Do not forward this port off the local network. Bind changes are saved immediately and take effect after a restart, because the HTTP server is already bound.",
+  web_enabled: "Turns the debug page on or off. Default on. A change is saved now and applies after the service restarts.",
+  web_host: "Address the debug page binds. Default 0.0.0.0, which listens on every LAN address. A change needs a restart.",
+  web_port: "TCP port of the debug page. Default 8080. Range 1 to 65535. A change needs a restart. Do not forward this port to the internet.",
+  web_serial_limit: "How many latest serial commands the Serial tab keeps. Allowed values are 10, 25, 50, or 100. Default 50. Saving applies without a restart.",
+  section_companion: "Bitfocus Companion HTTP remote control. A button can press a Companion location. Companion calls run on a side thread so a slow reply does not stall pan and tilt. Companion HTTP stays on the Pi whose button was pressed. Turn on the HTTP API in Companion.",
+  companion_timeout: "Seconds to wait for a Companion HTTP reply. Must be a positive number. Default 2.",
+  section_connections: "Named Companion servers this Pi can call. An action picks one of these names. The HTTP remote control API has no key of its own.",
+  companion_connection_name: "Name of this Companion connection. Actions refer to this name. The name is set when the connection is added.",
+  companion_host: "Hostname or address of the Companion server. Default for a new connection is 127.0.0.1.",
+  companion_port: "TCP port of the Companion HTTP API. Default 8000. Range 1 to 65535.",
+  companion_scheme: "http or https. Use https only when a reverse proxy in front of Companion expects it.",
+  companion_authorization: "Optional Authorization header, used only for a reverse proxy. Leave empty for Companion itself. Do not put a password in the file unless that proxy requires this header.",
+  companion_new_connection: "Name for a new Companion connection. Add connection creates it with host 127.0.0.1, port 8000, and scheme http.",
+  section_actions: "Named Companion button presses. A binding with kind companion runs one of these actions. Page is 1-based. Row and column are 0-based.",
+  companion_action_name: "Name of this Companion action. Button bindings use companion plus this name. The name is set when the action is added.",
+  companion_action_connection: "Which Companion connection this action calls. The name must match a connection above.",
+  companion_page: "Companion page number. Pages are 1-based, so the first page is 1.",
+  companion_row: "Companion row on that page. Rows are 0-based, so the first row is 0.",
+  companion_column: "Companion column on that page. Columns are 0-based, so the first column is 0.",
+  companion_endpoint: "HTTP location endpoint: press, down, up, rotate-left, or rotate-right. A Companion hold binding sends down and then up. Other edges send this endpoint.",
+  companion_new_action: "Name for a new Companion action. Add action uses the first connection, page 1, row 0, column 0, and endpoint press.",
+  section_buttons: "Each binding maps one joystick button code to a camera action or a Companion action. Two bindings cannot use the same code. A null code is a template and is ignored until you set a code. Drag a binding to change this list. The order is only for reading the form. Button behavior follows each code.",
+  button_drag: "Drag this handle to move the binding up or down. The order is only for reading the form.",
+  button_delete: "Removes this binding from the form. Save config writes the shorter list.",
+  button_name: "Label shown on the Joystick tab. It does not change what the button does.",
+  button_code: "Evdev button code. Type a decimal code or a name from dump-devices. Empty leaves a template that is skipped. On the Farm Sim side panel, pick the mapped control name. A code that is not in that map stays a plain value and is changed in advanced YAML.",
+  button_edge: "When the binding fires. press or down fires on key down. up fires on release. hold fires on down and up. Kernel auto-repeat is ignored. Lens drive needs hold, or press with pulse ms. Step, preset, and select camera cannot use hold.",
+  button_kind: "ptz runs a local camera action. companion presses a Companion action defined above.",
+  button_ptz: "Camera action for this button. select_camera needs camera. Preset recall, store, and clear need preset. Lens actions need hold or pulse ms. Pan, tilt, and zoom steps need step. preset_save is a modifier: while held, a preset_recall press stores that preset.",
+  button_companion: "Companion action this button runs. The name must match an action in the Companion section.",
+  button_camera: "Camera id this station selects. select_camera changes which camera this station sends to. It does not take the other station's camera by itself.",
+  button_preset: "Preset number for recall, store, or clear. Pelco-D and Pelco-P use 1 to 255. VISCA sends the byte as given, 0 to 127. Set it to what the camera expects.",
+  button_pulse: "Length of a one-shot drive, in milliseconds. For lens actions with edge press, the stop is sent when the pulse ends. For pan, tilt, and zoom steps, omitted means 100. Hold bindings must not set pulse ms.",
+  button_step: "Drive amount for pan_up, pan_down, tilt_up, tilt_down, zoom_up, or zoom_down. Greater than 0 and at most 1. One press drives that axis at this step, then stops. Pan up is right, tilt up is up, zoom up is tele."
+};
+let openHelpTip = null;
+let helpPinned = false;
+function helpBubble() {
+  return document.getElementById("help-bubble");
+}
+function fillHelpTip(button) {
+  const key = button.dataset.help;
+  const text = HELP[key];
+  if (!text) return;
+  button.dataset.helpText = text;
+  if (!button.getAttribute("aria-label")) {
+    button.setAttribute("aria-label", "Help");
+  }
+  button.setAttribute("aria-expanded", "false");
+}
+function helpButton(key, label) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "help-tip";
+  button.dataset.help = key;
+  button.textContent = "?";
+  button.setAttribute("aria-label", "Help: " + label);
+  fillHelpTip(button);
+  return button;
+}
+function placeHelpBubble(button) {
+  const bubble = helpBubble();
+  if (!bubble || !button) return;
+  const pad = 8;
+  const rect = button.getBoundingClientRect();
+  bubble.hidden = false;
+  const width = bubble.offsetWidth;
+  const height = bubble.offsetHeight;
+  let left = rect.left;
+  let top = rect.bottom + 6;
+  if (left + width > window.innerWidth - pad) left = window.innerWidth - pad - width;
+  if (left < pad) left = pad;
+  if (top + height > window.innerHeight - pad) top = rect.top - height - 6;
+  if (top < pad) top = pad;
+  bubble.style.left = left + "px";
+  bubble.style.top = top + "px";
+}
+function hideHelp() {
+  const bubble = helpBubble();
+  if (openHelpTip) openHelpTip.setAttribute("aria-expanded", "false");
+  openHelpTip = null;
+  helpPinned = false;
+  if (bubble) {
+    bubble.hidden = true;
+    bubble.textContent = "";
+  }
+}
+function showHelp(button, pin) {
+  const bubble = helpBubble();
+  const text = button && (button.dataset.helpText || HELP[button.dataset.help]);
+  if (!bubble || !text) return;
+  if (openHelpTip && openHelpTip !== button) {
+    openHelpTip.setAttribute("aria-expanded", "false");
+  }
+  openHelpTip = button;
+  helpPinned = !!pin;
+  button.setAttribute("aria-expanded", "true");
+  bubble.textContent = text;
+  bubble.hidden = false;
+  placeHelpBubble(button);
+}
+function field(label, input, helpKey) {
   const wrap = document.createElement("label");
-  wrap.append(label + " ", input);
+  const head = document.createElement("span");
+  head.className = "field-head";
+  const name = document.createElement("span");
+  name.className = "field-name";
+  name.textContent = label;
+  head.append(name);
+  if (helpKey) head.append(helpButton(helpKey, label));
+  wrap.append(head, input);
   return wrap;
+}
+function setLegend(box, title, helpKey) {
+  const legend = document.createElement("legend");
+  legend.className = "section-legend";
+  const name = document.createElement("span");
+  name.textContent = title;
+  legend.append(name);
+  if (helpKey) legend.append(helpButton(helpKey, title));
+  box.append(legend);
+}
+function cardTitle(text, helpKey) {
+  const title = document.createElement("div");
+  title.className = "card-title";
+  const name = document.createElement("span");
+  name.textContent = text;
+  title.append(name);
+  if (helpKey) title.append(helpButton(helpKey, text));
+  return title;
+}
+function heading(tag, text, helpKey) {
+  const node = document.createElement(tag);
+  node.className = "section-heading";
+  const name = document.createElement("span");
+  name.textContent = text;
+  node.append(name);
+  if (helpKey) node.append(helpButton(helpKey, text));
+  return node;
 }
 function applyAttrs(input, attrs) {
   if (!attrs) return;
@@ -89,6 +270,7 @@ function showTab(name) {
     document.getElementById("tab-" + item).classList.toggle("hidden", item !== tab);
     document.querySelector('[data-tab="' + item + '"]').classList.toggle("active", item === tab);
   }
+  hideHelp();
   if (location.hash !== "#" + tab) history.replaceState(null, "", "#" + tab);
 }
 function serialPortChoices(current) {
@@ -227,8 +409,8 @@ function codeFieldText(el) {
   if (el.tagName === "SPAN") return el.dataset.value || "";
   return el.value;
 }
-function appendCodeField(parent, label, control) {
-  const wrap = field(label, control);
+function appendCodeField(parent, label, control, helpKey) {
+  const wrap = field(label, control, helpKey);
   if (control.tagName === "INPUT") wrap.append(attachControlLabel(control));
   parent.append(wrap);
   return wrap;
@@ -460,9 +642,8 @@ async function tick() {
 function axisFields(name, axis) {
   const box = document.createElement("fieldset");
   box.dataset.axis = name;
-  const legend = document.createElement("legend");
-  legend.textContent = name;
-  box.append(legend);
+  const axisHelp = {pan: "axis_pan", tilt: "axis_tilt", zoom: "axis_zoom"};
+  setLegend(box, name, axisHelp[name]);
   const code = codeControl(axis.code, "code", "axis");
   const fineCode = codeControl(axis.fine_code, "fine_code", "axis");
   const invert = checkbox(axis.invert);
@@ -470,13 +651,13 @@ function axisFields(name, axis) {
   const center = numberInput(axis.center, {dataset: {field: "center"}});
   const deadzone = numberInput(axis.deadzone, {dataset: {field: "deadzone"}, step: "0.01"});
   const expo = numberInput(axis.expo, {dataset: {field: "expo"}, step: "0.01"});
-  appendCodeField(box, "coarse code", code);
-  appendCodeField(box, "fine code", fineCode);
+  appendCodeField(box, "coarse code", code, "axis_coarse");
+  appendCodeField(box, "fine code", fineCode, "axis_fine");
   box.append(
-    field("invert", invert),
-    field("center", center),
-    field("deadzone", deadzone),
-    field("expo", expo)
+    field("invert", invert, "axis_invert"),
+    field("center", center, "axis_center"),
+    field("deadzone", deadzone, "axis_deadzone"),
+    field("expo", expo, "axis_expo")
   );
   return box;
 }
@@ -499,15 +680,15 @@ function cameraCard(camera, index) {
   const focus = numberInput(camera.focus_speed, {dataset: {field: "focus_speed"}});
   const pelco = camera.protocol === "pelco_d" || camera.protocol === "pelco_p";
   card.append(
-    field("id", id),
-    field("protocol", protocol),
-    field("address", address),
-    field("host", host),
-    field(serial ? "serial port" : "UDP port", port),
-    field("pan speed max", pan),
-    field("tilt speed max", tilt),
-    field("zoom speed max", zoom),
-    field("focus speed", focus)
+    field("id", id, "camera_id"),
+    field("protocol", protocol, "camera_protocol"),
+    field("address", address, "camera_address"),
+    field("host", host, "camera_host"),
+    field(serial ? "serial port" : "UDP port", port, serial ? "camera_serial_port" : "camera_udp_port"),
+    field("pan speed max", pan, "camera_pan_speed"),
+    field("tilt speed max", tilt, "camera_tilt_speed"),
+    field("zoom speed max", zoom, "camera_zoom_speed"),
+    field("focus speed", focus, "camera_focus_speed")
   );
   address.parentElement.classList.toggle("hidden", !serial);
   host.parentElement.classList.toggle("hidden", serial);
@@ -556,11 +737,11 @@ function connectionCard(name, connection) {
   scheme.dataset.field = "scheme";
   const authorization = textInput(connection.authorization, {dataset: {field: "authorization"}});
   card.append(
-    document.createTextNode(name),
-    field("host", host),
-    field("port", port),
-    field("scheme", scheme),
-    field("authorization", authorization)
+    cardTitle(name, "companion_connection_name"),
+    field("host", host, "companion_host"),
+    field("port", port, "companion_port"),
+    field("scheme", scheme, "companion_scheme"),
+    field("authorization", authorization, "companion_authorization")
   );
   const remove = document.createElement("button");
   remove.type = "button";
@@ -587,12 +768,12 @@ function actionCard(name, action) {
   const endpoint = selectInput(META.endpoints, action.endpoint || "press");
   endpoint.dataset.field = "endpoint";
   card.append(
-    document.createTextNode(name),
-    field("connection", connection),
-    field("page", page),
-    field("row", row),
-    field("column", column),
-    field("endpoint", endpoint)
+    cardTitle(name, "companion_action_name"),
+    field("connection", connection, "companion_action_connection"),
+    field("page", page, "companion_page"),
+    field("row", row, "companion_row"),
+    field("column", column, "companion_column"),
+    field("endpoint", endpoint, "companion_endpoint")
   );
   const remove = document.createElement("button");
   remove.type = "button";
@@ -759,7 +940,7 @@ function buttonCard(binding, index) {
   const preset = numberInput(binding.preset, {dataset: {field: "preset"}});
   const pulse = numberInput(binding.pulse_ms, {dataset: {field: "pulse_ms"}});
   const step = numberInput(binding.step, {dataset: {field: "step"}});
-  const codeField = field("code", code);
+  const codeField = field("code", code, "button_code");
   if (code.tagName === "INPUT") codeField.append(attachControlLabel(code));
   const toolbar = document.createElement("div");
   toolbar.className = "binding-toolbar";
@@ -784,20 +965,20 @@ function buttonCard(binding, index) {
     config = next;
     renderForm();
   });
-  toolbar.append(handle, remove);
+  toolbar.append(handle, helpButton("button_drag", "Drag"), remove, helpButton("button_delete", "Delete"));
   wireBindingDrag(card, handle);
   card.append(
     toolbar,
-    field("name", name),
+    field("name", name, "button_name"),
     codeField,
-    field("edge", edge),
-    field("kind", kindSelect),
-    field("PTZ action", ptzTarget),
-    field("Companion action", companionTarget),
-    field("camera", camera),
-    field("preset", preset),
-    field("pulse ms", pulse),
-    field("step", step)
+    field("edge", edge, "button_edge"),
+    field("kind", kindSelect, "button_kind"),
+    field("PTZ action", ptzTarget, "button_ptz"),
+    field("Companion action", companionTarget, "button_companion"),
+    field("camera", camera, "button_camera"),
+    field("preset", preset, "button_preset"),
+    field("pulse ms", pulse, "button_pulse"),
+    field("step", step, "button_step")
   );
   function sync() {
     const isCompanion = kindSelect.value === "companion";
@@ -821,6 +1002,7 @@ function buttonCard(binding, index) {
 }
 function renderForm() {
   if (!config) return;
+  hideHelp();
   const form = document.getElementById("config-form");
   form.replaceChildren();
   const joystick = config.joystick || {};
@@ -834,7 +1016,7 @@ function renderForm() {
   const companion = config.companion || {connections: {}, actions: {}};
 
   const joy = document.createElement("fieldset");
-  joy.innerHTML = "<legend>Joystick</legend>";
+  setLegend(joy, "Joystick", "section_joystick");
   const nameContains = textInput(joystick.name_contains, {id: "joy-name"});
   const path = joystickSelect(joystick.path);
   const repeat = numberInput(joystick.repeat_hz, {id: "joy-repeat"});
@@ -845,9 +1027,9 @@ function renderForm() {
     + "marked unavailable, and is not removed from the config.";
   joy.append(
     joyNote,
-    field("name contains", nameContains),
-    field("joystick", path),
-    field("repeat Hz", repeat)
+    field("name contains", nameContains, "joy_name"),
+    field("joystick", path, "joy_path"),
+    field("repeat Hz", repeat, "joy_repeat")
   );
   const panelNote = document.createElement("p");
   panelNote.className = "note";
@@ -897,11 +1079,14 @@ function renderForm() {
   nameContains.addEventListener("input", syncPanelUi);
   refreshJoystickPanelFlag();
   const axisNote = document.createElement("p");
-  axisNote.className = "note";
-  axisNote.textContent = "Each of pan, tilt, and zoom has a coarse code and a fine code. "
-    + "Fine moves more slowly. The right stick button has no code of its own; "
-    + "it only toggles the stick between ABS_X/ABS_Y/ABS_Z (blue) and "
-    + "ABS_RX/ABS_RY/ABS_RZ (red). Either set can be coarse or fine.";
+  axisNote.className = "note axis-note";
+  axisNote.append(
+    "Each of pan, tilt, and zoom has a coarse code and a fine code. "
+      + "Fine moves more slowly. The right stick button has no code of its own; "
+      + "it only toggles the stick between ABS_X/ABS_Y/ABS_Z (blue) and "
+      + "ABS_RX/ABS_RY/ABS_RZ (red). Either set can be coarse or fine. ",
+    helpButton("section_axes", "Axes")
+  );
   joy.append(axisNote);
   for (const name of ["pan", "tilt", "zoom"]) {
     joy.append(axisFields(name, joystick[name] || {}));
@@ -909,7 +1094,7 @@ function renderForm() {
   form.append(joy);
 
   const serialBox = document.createElement("fieldset");
-  serialBox.innerHTML = "<legend>Serial ports</legend>";
+  setLegend(serialBox, "Serial ports", "section_serial");
   const serialNote = document.createElement("p");
   serialNote.className = "note";
   serialNote.textContent = "Baud is set once per port. An unplugged port stays "
@@ -921,7 +1106,7 @@ function renderForm() {
     card.dataset.serial = String(index);
     const port = portSelect(item.port);
     const baud = numberInput(item.baud, {dataset: {field: "baud"}});
-    card.append(field("port", port), field("baud", baud));
+    card.append(field("port", port, "serial_port"), field("baud", baud, "serial_baud"));
     const remove = document.createElement("button");
     remove.type = "button";
     remove.textContent = "Remove port";
@@ -948,13 +1133,13 @@ function renderForm() {
   form.append(serialBox);
 
   const cameras = document.createElement("fieldset");
-  cameras.innerHTML = "<legend>Cameras and outputs</legend>";
+  setLegend(cameras, "Cameras and outputs", "section_cameras");
   const defaultCamera = selectInput(
     [""].concat(cameraIds()),
     config.default_camera || ""
   );
   defaultCamera.id = "default-camera";
-  cameras.append(field("default camera", defaultCamera));
+  cameras.append(field("default camera", defaultCamera, "default_camera"));
   (config.cameras || []).forEach((camera, index) => cameras.append(cameraCard(camera, index)));
   const addCamera = document.createElement("button");
   addCamera.type = "button";
@@ -974,10 +1159,10 @@ function renderForm() {
   form.append(cameras);
 
   const stationBox = document.createElement("fieldset");
-  stationBox.innerHTML = "<legend>Station and serial owner</legend>";
+  setLegend(stationBox, "Station and serial owner", "section_station");
   const stationOn = checkbox(!!station);
   stationOn.id = "station-enabled";
-  stationBox.append(field("multi-station", stationOn));
+  stationBox.append(field("multi-station", stationOn, "station_enabled"));
   const stationFields = document.createElement("div");
   stationFields.id = "station-fields";
   const sid = textInput(station && station.id, {id: "station-id"});
@@ -987,12 +1172,12 @@ function renderForm() {
   const listen = textInput(station && station.listen_host, {id: "station-listen"});
   const hold = numberInput(station && station.hold_seconds, {id: "station-hold"});
   stationFields.append(
-    field("this Pi id", sid),
-    field("serial owner", owner),
-    field("serial host", host),
-    field("serial UDP port", sport),
-    field("listen host", listen),
-    field("hold seconds", hold)
+    field("this Pi id", sid, "station_id"),
+    field("serial owner", owner, "station_owner"),
+    field("serial host", host, "station_host"),
+    field("serial UDP port", sport, "station_port"),
+    field("listen host", listen, "station_listen"),
+    field("hold seconds", hold, "station_hold")
   );
   stationFields.classList.toggle("hidden", !station);
   stationOn.addEventListener("change", () => {
@@ -1002,7 +1187,7 @@ function renderForm() {
   form.append(stationBox);
 
   const webBox = document.createElement("fieldset");
-  webBox.innerHTML = "<legend>Web</legend>";
+  setLegend(webBox, "Web", "section_web");
   const webOn = checkbox(web.enabled !== false);
   webOn.id = "web-enabled";
   const webHost = textInput(web.host || "0.0.0.0", {id: "web-host"});
@@ -1011,23 +1196,21 @@ function renderForm() {
   serialLimit.id = "web-serial-limit";
   fillSerialLimitSelect(serialLimit, web.serial_limit);
   webBox.append(
-    field("enabled", webOn),
-    field("host", webHost),
-    field("port", webPort),
-    field("serial commands shown", serialLimit)
+    field("enabled", webOn, "web_enabled"),
+    field("host", webHost, "web_host"),
+    field("port", webPort, "web_port"),
+    field("serial commands shown", serialLimit, "web_serial_limit")
   );
   form.append(webBox);
 
   const companionBox = document.createElement("fieldset");
-  companionBox.innerHTML = "<legend>Companion</legend>";
+  setLegend(companionBox, "Companion", "section_companion");
   const timeout = numberInput(
     companion.timeout_seconds == null ? 2 : companion.timeout_seconds,
     {id: "companion-timeout"}
   );
-  companionBox.append(field("timeout seconds", timeout));
-  const connectionsTitle = document.createElement("h3");
-  connectionsTitle.textContent = "Connections";
-  companionBox.append(connectionsTitle);
+  companionBox.append(field("timeout seconds", timeout, "companion_timeout"));
+  companionBox.append(heading("h3", "Connections", "section_connections"));
   for (const [name, connection] of Object.entries(companion.connections || {})) {
     companionBox.append(connectionCard(name, connection || {}));
   }
@@ -1043,10 +1226,8 @@ function renderForm() {
     config = next;
     renderForm();
   });
-  companionBox.append(field("new connection", newConn), addConn);
-  const actionsTitle = document.createElement("h3");
-  actionsTitle.textContent = "Actions";
-  companionBox.append(actionsTitle);
+  companionBox.append(field("new connection", newConn, "companion_new_connection"), addConn);
+  companionBox.append(heading("h3", "Actions", "section_actions"));
   for (const [name, action] of Object.entries(companion.actions || {})) {
     companionBox.append(actionCard(name, action || {}));
   }
@@ -1065,11 +1246,11 @@ function renderForm() {
     config = next;
     renderForm();
   });
-  companionBox.append(field("new action", newAction), addAction);
+  companionBox.append(field("new action", newAction, "companion_new_action"), addAction);
   form.append(companionBox);
 
   const buttonsBox = document.createElement("fieldset");
-  buttonsBox.innerHTML = "<legend>Button bindings</legend>";
+  setLegend(buttonsBox, "Button bindings", "section_buttons");
   const buttonsNote = document.createElement("p");
   buttonsNote.className = "note";
   buttonsNote.textContent = "Drag a binding up or down to change this list. "
@@ -1362,8 +1543,56 @@ async function setCenter(axis) {
   }
 }
 function setAdvanced(on) {
+  hideHelp();
   document.getElementById("form-wrap").classList.toggle("hidden", on);
   document.getElementById("yaml-wrap").classList.toggle("hidden", !on);
+}
+function wireHelpTips() {
+  for (const button of document.querySelectorAll(".help-tip")) fillHelpTip(button);
+  document.addEventListener("pointerover", (event) => {
+    if (event.pointerType && event.pointerType !== "mouse") return;
+    const tip = event.target.closest(".help-tip");
+    if (tip) showHelp(tip, false);
+  });
+  document.addEventListener("pointerout", (event) => {
+    if (event.pointerType && event.pointerType !== "mouse") return;
+    const tip = event.target.closest(".help-tip");
+    if (!tip || helpPinned) return;
+    const next = event.relatedTarget && event.relatedTarget.closest
+      ? event.relatedTarget.closest(".help-tip")
+      : null;
+    if (next === tip) return;
+    hideHelp();
+  });
+  document.addEventListener("focusin", (event) => {
+    const tip = event.target.closest(".help-tip");
+    if (tip) showHelp(tip, false);
+  });
+  document.addEventListener("focusout", (event) => {
+    const tip = event.target.closest(".help-tip");
+    if (!tip || helpPinned) return;
+    hideHelp();
+  });
+  document.addEventListener("click", (event) => {
+    const tip = event.target.closest(".help-tip");
+    if (tip) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (openHelpTip === tip && helpPinned) hideHelp();
+      else showHelp(tip, true);
+      return;
+    }
+    hideHelp();
+  }, true);
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") hideHelp();
+  });
+  window.addEventListener("resize", () => {
+    if (openHelpTip) placeHelpBubble(openHelpTip);
+  });
+  window.addEventListener("scroll", () => {
+    if (openHelpTip) placeHelpBubble(openHelpTip);
+  }, true);
 }
 document.getElementById("advanced").addEventListener("change", event => {
   setAdvanced(event.target.checked);
@@ -1380,6 +1609,7 @@ window.addEventListener("hashchange", () => {
   showTab((location.hash || "#joystick").slice(1));
 });
 fillSerialLimitSelect(document.getElementById("serial-limit"), 50);
+wireHelpTips();
 showTab((location.hash || "#joystick").slice(1));
 loadForm();
 loadYaml();
