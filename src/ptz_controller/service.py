@@ -169,7 +169,7 @@ def serve(config_path: str, stop: threading.Event) -> None:
             current = live.get_config()
             try:
                 device = open_joystick(current.joystick)
-            except DeviceNotFound as exc:
+            except (DeviceNotFound, OSError) as exc:
                 logger.warning("joystick not ready: %s", exc)
                 if owner is not None:
                     owner.bank.ensure_started()
