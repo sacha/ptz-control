@@ -255,7 +255,10 @@ def test_release_tags_accept_v_prefix():
     updater = load_updater()
     assert updater.release_tags("v1.2.3") == ["v1.2.3"]
     assert updater.release_tags("1.2.3") == ["1.2.3", "v1.2.3"]
-    assert updater.release_tags("merge") == ["merge", "vmerge"]
+    assert updater.release_tags("v0.2.0") == ["v0.2.0"]
+    assert updater.release_tags("0.2.0") == ["0.2.0", "v0.2.0"]
+    assert updater.release_tags("merge") == ["merge"]
+    assert updater.release_tags("refs/tags/merge") == ["merge"]
 
 
 def test_merge_prerelease_is_requested(tmp_path):
@@ -319,5 +322,6 @@ def test_merge_prerelease_is_requested(tmp_path):
     finally:
         server.shutdown()
     assert "/repos/example/ptz-control/releases/tags/merge" in seen
+    assert "/repos/example/ptz-control/releases/tags/vmerge" not in seen
     config = Path(env["PTZ_CONFIG_DIR"]) / "config.yaml"
     assert config.read_text(encoding="utf-8") == "station:\n  id: keep-me\n"
