@@ -134,6 +134,8 @@ companion:
 # Bindings with code: null are templates. They are skipped until you set a code.
 # Lens actions (iris/focus drive) must be edge: hold, or edge: press with pulse_ms,
 # so a stop is sent on release. The panel has no focus or iris axis.
+# Step actions (pan/tilt/zoom up or down) are one-shots. step is the drive
+# amount in (0, 1]. pulse_ms is how long that drive lasts; omitted means 100.
 buttons:
   - name: camera-astra
     code: null
@@ -222,3 +224,36 @@ buttons:
     edge: press
     action: ptz:focus_near
     pulse_ms: 80
+  # One press moves the selected camera by this step, then stops. Pan up is
+  # right, tilt up is up, zoom up is tele. These use the same movement
+  # commands as the stick.
+  - name: pan-up
+    code: null
+    edge: press
+    action: ptz:pan_up
+    step: 0.25
+  - name: pan-down
+    code: null
+    edge: press
+    action: ptz:pan_down
+    step: 0.25
+  - name: tilt-up
+    code: null
+    edge: press
+    action: ptz:tilt_up
+    step: 0.25
+  - name: tilt-down
+    code: null
+    edge: press
+    action: ptz:tilt_down
+    step: 0.25
+  - name: zoom-up
+    code: null
+    edge: press
+    action: ptz:zoom_up
+    step: 0.5
+  - name: zoom-down
+    code: null
+    edge: press
+    action: ptz:zoom_down
+    step: 0.5

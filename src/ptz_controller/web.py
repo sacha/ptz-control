@@ -8,7 +8,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
 
-from ptz_controller.actions import DISCRETE_PTZ, LENS_DIRECTION, MODIFIER_PTZ
+from ptz_controller.actions import DISCRETE_PTZ, LENS_DIRECTION, MODIFIER_PTZ, STEP_DIRECTION
 from ptz_controller.companion import ENDPOINTS
 from ptz_controller.config import (
     ConfigError,
@@ -23,9 +23,12 @@ from ptz_controller.serial_port import serial_port_choices
 logger = logging.getLogger(__name__)
 
 PTZ_ACTIONS = tuple(
-    sorted(set(LENS_DIRECTION) | DISCRETE_PTZ | MODIFIER_PTZ | {"select_camera"})
+    sorted(
+        set(LENS_DIRECTION) | set(STEP_DIRECTION) | DISCRETE_PTZ | MODIFIER_PTZ | {"select_camera"}
+    )
 )
 LENS_ACTIONS = tuple(sorted(LENS_DIRECTION))
+STEP_ACTIONS = tuple(sorted(STEP_DIRECTION))
 PRESET_ACTIONS = ("preset_clear", "preset_recall", "preset_store")
 
 PAGE = """<!DOCTYPE html>
@@ -543,6 +546,7 @@ function buttonCard(binding, index) {
   camera.dataset.field = "camera";
   const preset = numberInput(binding.preset, {dataset: {field: "preset"}});
   const pulse = numberInput(binding.pulse_ms, {dataset: {field: "pulse_ms"}});
+  const step = numberInput(binding.step, {dataset: {field: "step"}});
   card.append(
     field("name", name),
     field("code", code),
@@ -552,11 +556,14 @@ function buttonCard(binding, index) {
     field("Companion action", companionTarget),
     field("camera", camera),
     field("preset", preset),
-    field("pulse ms", pulse)
+    field("pulse ms", pulse),
+    field("step", step)
   );
   function sync() {
     const isCompanion = kindSelect.value === "companion";
     const action = ptzTarget.value;
+    const lens = META.lens_actions.includes(action);
+    const stepped = META.step_actions.includes(action);
     ptzTarget.parentElement.classList.toggle("hidden", isCompanion);
     companionTarget.parentElement.classList.toggle("hidden", !isCompanion);
     camera.parentElement.classList.toggle("hidden", isCompanion || action !== "select_camera");
@@ -564,10 +571,8 @@ function buttonCard(binding, index) {
       "hidden",
       isCompanion || !META.preset_actions.includes(action)
     );
-    pulse.parentElement.classList.toggle(
-      "hidden",
-      isCompanion || !META.lens_actions.includes(action)
-    );
+    pulse.parentElement.classList.toggle("hidden", isCompanion || !(lens || stepped));
+    step.parentElement.classList.toggle("hidden", isCompanion || !stepped);
   }
   kindSelect.addEventListener("change", sync);
   ptzTarget.addEventListener("change", sync);
@@ -921,6 +926,11 @@ function collectForm() {
       const pulse = parseOptionalNumber(card.querySelector('[data-field="pulse_ms"]').value);
       if (pulse != null) binding.pulse_ms = pulse;
     }
+    if (kind === "ptz" && META.step_actions.includes(target)) {
+      binding.step = parseOptionalNumber(card.querySelector('[data-field="step"]').value);
+      const pulse = parseOptionalNumber(card.querySelector('[data-field="pulse_ms"]').value);
+      if (pulse != null) binding.pulse_ms = pulse;
+    }
     payload.buttons.push(binding);
   }
   return payload;
@@ -1018,6 +1028,7 @@ def page_html() -> str:
     meta = {
         "ptz_actions": list(PTZ_ACTIONS),
         "lens_actions": list(LENS_ACTIONS),
+        "step_actions": list(STEP_ACTIONS),
         "preset_actions": list(PRESET_ACTIONS),
         "endpoints": list(ENDPOINTS),
     }

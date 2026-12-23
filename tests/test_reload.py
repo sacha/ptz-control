@@ -292,6 +292,43 @@ def test_camera_serial_and_button_saves_reload_running_service(tmp_path, monkeyp
         thread.join(timeout=3)
 
 
+def test_step_button_save_reloads_running_service(tmp_path, monkeypatch):
+    port = _free_port()
+    stick = FakeStick("/dev/input/fake-a", {0: 128})
+    monkeypatch.setattr("ptz_controller.service.open_joystick", lambda config: stick)
+    path = tmp_path / "config.yaml"
+    path.write_text(_config(port, pan_code="0"), encoding="utf-8")
+    stop, thread = _start(path)
+    try:
+        _wait_for(f"http://127.0.0.1:{port}/api/state")
+        mapping = json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/api/config.json"))
+        mapping["buttons"] = [
+            {
+                "name": "nudge-pan",
+                "code": 288,
+                "edge": "press",
+                "action": "ptz:pan_up",
+                "step": 0.3,
+            }
+        ]
+        _put_form(port, mapping)
+        state = json.loads(_wait_for(f"http://127.0.0.1:{port}/api/state"))
+        assert state["buttons"][0]["code"] == 288
+        assert state["buttons"][0]["action"] == "ptz:pan_up"
+        saved = path.read_text(encoding="utf-8")
+        assert "step: 0.3" in saved
+        yaml_text = saved.replace("step: 0.3", "step: 0.55")
+        _put_yaml(port, yaml_text)
+        _wait_until(
+            lambda: "step: 0.55" in path.read_text(encoding="utf-8"),
+            message="YAML save did not keep the new step",
+        )
+        assert thread.is_alive()
+    finally:
+        stop.set()
+        thread.join(timeout=3)
+
+
 def test_station_settings_reload_without_restart(tmp_path, monkeypatch):
     web_port = _free_port()
     udp_port = _free_udp_port()

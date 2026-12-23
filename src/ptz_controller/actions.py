@@ -14,6 +14,18 @@ LENS_DIRECTION = {
     "focus_near": ("focus", -1),
 }
 
+# One press drives the named axis at the binding's step, then stops.
+# Positive pan is right, positive tilt is up, positive zoom is tele.
+STEP_DIRECTION = {
+    "pan_up": ("pan", 1),
+    "pan_down": ("pan", -1),
+    "tilt_up": ("tilt", 1),
+    "tilt_down": ("tilt", -1),
+    "zoom_up": ("zoom", 1),
+    "zoom_down": ("zoom", -1),
+}
+DEFAULT_STEP_PULSE_MS = 100
+
 DISCRETE_PTZ = {
     "preset_store",
     "preset_recall",
@@ -63,6 +75,7 @@ class ButtonBinding:
     preset: int | None = None
     pulse_ms: int | None = None
     camera: str | None = None
+    step: float | None = None
 
     @property
     def kind(self) -> str:
@@ -84,6 +97,7 @@ class Dispatcher:
             self._by_code[binding.code] = binding
         self._pulses: list[tuple[float, ButtonBinding]] = []
         self._save_held: set[int] = set()
+        self._step_motion: tuple[float, float, float] | None = None
 
     def handle_key(self, code: int, value: int, now: float) -> None:
         # 2 is the kernel auto-repeat. A PTZ binding wants the real edges.
@@ -106,6 +120,9 @@ class Dispatcher:
         if binding.target in LENS_DIRECTION:
             self._lens_edge(binding, value, now)
             return
+        if binding.target in STEP_DIRECTION:
+            self._step_edge(binding, value, now)
+            return
         if binding.target in MODIFIER_PTZ:
             self._modifier_edge(code, value)
             return
@@ -124,10 +141,15 @@ class Dispatcher:
         pending: list[tuple[float, ButtonBinding]] = []
         for due, binding in self._pulses:
             if due <= now:
-                axis, _direction = LENS_DIRECTION[binding.target]
-                self._set_lens(axis, 0)
+                if binding.target in LENS_DIRECTION:
+                    axis, _direction = LENS_DIRECTION[binding.target]
+                    self._set_lens(axis, 0)
+                elif binding.target in STEP_DIRECTION:
+                    self._finish_step()
             else:
                 pending.append((due, binding))
+                if binding.target in STEP_DIRECTION:
+                    self._repeat_step()
         self._pulses = pending
 
     def _companion_edge(self, binding: ButtonBinding, value: int) -> None:
@@ -156,6 +178,47 @@ class Dispatcher:
             self._hub.set_iris(direction)
         else:
             self._hub.set_focus(direction)
+
+    def _step_edge(self, binding: ButtonBinding, value: int, now: float) -> None:
+        fire = (value == 1 and binding.edge in {"press", "down"}) or (
+            value == 0 and binding.edge == "up"
+        )
+        if not fire or binding.step is None:
+            return
+        motion = self._step_axes(binding)
+        self._hub.move(*motion)
+        self._step_motion = motion
+        pulse_ms = binding.pulse_ms if binding.pulse_ms is not None else DEFAULT_STEP_PULSE_MS
+        self._pulses = [item for item in self._pulses if item[1].target not in STEP_DIRECTION]
+        self._pulses.append((now + pulse_ms / 1000.0, binding))
+
+    def _step_axes(self, binding: ButtonBinding) -> tuple[float, float, float]:
+        axis, direction = STEP_DIRECTION[binding.target]
+        amount = float(binding.step) * direction
+        pan = amount if axis == "pan" else 0.0
+        tilt = amount if axis == "tilt" else 0.0
+        zoom = amount if axis == "zoom" else 0.0
+        return pan, tilt, zoom
+
+    def _current_axes(self) -> tuple[float, float, float]:
+        return (
+            float(getattr(self._hub, "pan", 0.0)),
+            float(getattr(self._hub, "tilt", 0.0)),
+            float(getattr(self._hub, "zoom", 0.0)),
+        )
+
+    def _repeat_step(self) -> None:
+        if self._step_motion is None:
+            return
+        if self._current_axes() == self._step_motion:
+            self._hub.move(*self._step_motion)
+
+    def _finish_step(self) -> None:
+        if self._step_motion is None:
+            return
+        if self._current_axes() == self._step_motion:
+            self._hub.stop_motion()
+        self._step_motion = None
 
     def _discrete(self, binding: ButtonBinding) -> None:
         name = binding.target
