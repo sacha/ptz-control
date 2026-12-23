@@ -15,7 +15,14 @@ from ptz_controller.actions import Dispatcher
 from ptz_controller.arbiter import Arbiter
 from ptz_controller.cameras import build_cameras
 from ptz_controller.companion import CompanionClient
-from ptz_controller.config import AppConfig, owns_serial
+from ptz_controller.config import (
+    AppConfig,
+    ConfigError,
+    fallback_config,
+    load_config,
+    owns_serial,
+    peek_web_config,
+)
 from ptz_controller.joystick import DeviceNotFound, open_joystick
 from ptz_controller.runtime import LiveState
 from ptz_controller.speed import AxisShape, SpeedMapper, normalize_axis, shape_axis
@@ -56,7 +63,20 @@ class _AsyncTrigger:
                 logger.exception("companion request failed action=%s", action_id)
 
 
-def run(config: AppConfig, config_path: str) -> None:
+class _Control:
+    """Serial, station UDP, and joystick mapping. Idle while the config is invalid."""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.owner: SerialOwner | None = None
+        self.sock: socket.socket | None = None
+        self.udp_thread: threading.Thread | None = None
+        self.trigger: _AsyncTrigger | None = None
+        self.mapper: SpeedMapper | None = None
+        self.started = False
+
+
+def run(config_path: str) -> None:
     stop = threading.Event()
 
     def _stop(signum: int, _frame: object) -> None:
@@ -65,30 +85,136 @@ def run(config: AppConfig, config_path: str) -> None:
 
     signal.signal(signal.SIGTERM, _stop)
     signal.signal(signal.SIGINT, _stop)
+    serve(config_path, stop)
 
-    live = LiveState(config, config_path)
-    owner: SerialOwner | None = None
-    sock: socket.socket | None = None
-    udp_thread: threading.Thread | None = None
+
+def load_runtime_config(config_path: str) -> tuple[AppConfig, str | None]:
+    try:
+        return load_config(config_path), None
+    except ConfigError as exc:
+        logger.error("config invalid; PTZ control is off until it is fixed: %s", exc)
+        return fallback_config(peek_web_config(config_path)), str(exc)
+
+
+def serve(config_path: str, stop: threading.Event) -> None:
+    config, config_error = load_runtime_config(config_path)
+    live = LiveState(config, config_path, config_error=config_error)
+    control = _Control()
     submit_lock = threading.Lock()
 
     def submit(packet) -> None:
+        current = live.get_config()
         with submit_lock:
-            if owner is not None:
-                owner.handle(packet, time.monotonic())
-                publish_leases(owner, live)
+            if control.owner is not None:
+                control.owner.handle(packet, time.monotonic())
+                publish_leases(control.owner, live)
                 return
-            if sock is None or config.station is None:
+            if control.sock is None or current.station is None:
                 return
             try:
-                sock.sendto(
+                control.sock.sendto(
                     encode_command(packet),
-                    (config.station.serial_host, config.station.serial_port),
+                    (current.station.serial_host, current.station.serial_port),
                 )
             except OSError as exc:
                 logger.warning("station send failed: %s", exc)
 
     stick = StickOutput(live, submit)
+
+    def on_reload(new_config: AppConfig) -> None:
+        with control.lock:
+            if not control.started:
+                _start_control(control, live, new_config, stop)
+                live.mark_control_started(new_config)
+                logger.info("valid config saved; PTZ control started")
+                return
+            owner = control.owner
+            if owner is None:
+                return
+            with owner.lock:
+                owner.bank.close()
+                owner.bank = build_cameras(
+                    new_config.cameras, new_config.serial_ports, live.serial_monitor
+                )
+                owner.bank.start()
+                owner.arbiter.retain(set(owner.bank.devices))
+                if new_config.station is not None:
+                    owner.arbiter.hold_seconds = new_config.station.hold_seconds
+
+    live.on_reload = on_reload
+    web = None
+    if config_error is not None or config.web.enabled:
+        try:
+            web = start_web(live)
+        except OSError as exc:
+            logger.error("web UI did not start: %s", exc)
+
+    if config_error is None:
+        with control.lock:
+            _start_control(control, live, config, stop)
+            live.mark_control_started(config)
+    else:
+        logger.error("waiting for a valid config before PTZ control starts")
+
+    try:
+        while not stop.is_set():
+            with control.lock:
+                started = control.started
+                owner = control.owner
+                trigger = control.trigger
+                mapper = control.mapper
+            if not started or trigger is None or mapper is None:
+                _sleep(0.2, stop)
+                continue
+            current = live.get_config()
+            try:
+                device = open_joystick(current.joystick)
+            except DeviceNotFound as exc:
+                logger.warning("joystick not ready: %s", exc)
+                if owner is not None:
+                    owner.bank.ensure_started()
+                _sleep(2.0, stop)
+                continue
+            try:
+                _session(device, live, stick, mapper, trigger, owner, stop)
+            except OSError as exc:
+                logger.warning("joystick closed: %s", exc)
+                _sleep(1.0, stop)
+            finally:
+                try:
+                    device.close()
+                except OSError:
+                    pass
+    finally:
+        stop.set()
+        try:
+            stick.stop_motion()
+        except Exception:
+            logger.exception("stop on shutdown failed")
+        if control.owner is not None:
+            try:
+                control.owner.bank.stop_all()
+            finally:
+                control.owner.bank.close()
+        if control.sock is not None:
+            control.sock.close()
+        if control.udp_thread is not None:
+            control.udp_thread.join(timeout=2)
+        if web is not None:
+            web.shutdown()
+            web.server_close()
+
+
+def _start_control(
+    control: _Control,
+    live: LiveState,
+    config: AppConfig,
+    stop: threading.Event,
+) -> None:
+    if control.started:
+        return
+    owner: SerialOwner | None = None
+    sock: socket.socket | None = None
     if owns_serial(config):
         bank = build_cameras(config.cameras, config.serial_ports, live.serial_monitor)
         bank.start()
@@ -115,9 +241,10 @@ def run(config: AppConfig, config_path: str) -> None:
             config.station.serial_owner,
         )
 
+    udp_thread: threading.Thread | None = None
     if sock is not None and config.station is not None:
         destination = None
-        if not live.owns_serial:
+        if not owns_serial(config):
             destination = (config.station.serial_host, config.station.serial_port)
         udp_thread = threading.Thread(
             target=run_station_socket,
@@ -133,69 +260,12 @@ def run(config: AppConfig, config_path: str) -> None:
         )
         udp_thread.start()
 
-    def on_reload(new_config: AppConfig) -> None:
-        if owner is None:
-            return
-        with owner.lock:
-            owner.bank.close()
-            owner.bank = build_cameras(
-                new_config.cameras, new_config.serial_ports, live.serial_monitor
-            )
-            owner.bank.start()
-            owner.arbiter.retain(set(owner.bank.devices))
-            if new_config.station is not None:
-                owner.arbiter.hold_seconds = new_config.station.hold_seconds
-
-    live.on_reload = on_reload
-    web = None
-    if config.web.enabled:
-        try:
-            web = start_web(live)
-        except OSError as exc:
-            logger.error("web UI did not start: %s", exc)
-
-    client = _client(config)
-    trigger = _AsyncTrigger(client)
-    mapper = _mapper(config)
-    try:
-        while not stop.is_set():
-            current = live.get_config()
-            try:
-                device = open_joystick(current.joystick)
-            except DeviceNotFound as exc:
-                logger.warning("joystick not ready: %s", exc)
-                if owner is not None:
-                    owner.bank.ensure_started()
-                _sleep(2.0, stop)
-                continue
-            try:
-                _session(device, live, stick, mapper, trigger, owner, stop)
-            except OSError as exc:
-                logger.warning("joystick closed: %s", exc)
-                _sleep(1.0, stop)
-            finally:
-                try:
-                    device.close()
-                except OSError:
-                    pass
-    finally:
-        stop.set()
-        try:
-            stick.stop_motion()
-        except Exception:
-            logger.exception("stop on shutdown failed")
-        if owner is not None:
-            try:
-                owner.bank.stop_all()
-            finally:
-                owner.bank.close()
-        if sock is not None:
-            sock.close()
-        if udp_thread is not None:
-            udp_thread.join(timeout=2)
-        if web is not None:
-            web.shutdown()
-            web.server_close()
+    control.owner = owner
+    control.sock = sock
+    control.udp_thread = udp_thread
+    control.trigger = _AsyncTrigger(_client(config))
+    control.mapper = _mapper(config)
+    control.started = True
 
 
 def _session(device, live, stick, mapper, trigger, owner, stop) -> None:

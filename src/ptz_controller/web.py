@@ -63,6 +63,7 @@ PAGE = """<!DOCTYPE html>
 </nav>
 <p class="note">Local network only. This page has no password.</p>
 <p id="role"></p>
+<p id="config-error" class="warn" hidden></p>
 <p id="restart" class="warn" hidden>Station or web settings changed.
 Restart the service to apply them. The file is already saved.</p>
 <p>Selected camera: <strong id="camera">—</strong></p>
@@ -265,6 +266,19 @@ function render() {
       state.serial_owner + " at " + state.serial_host + ":" + state.serial_port + ".";
   }
   document.getElementById("restart").hidden = !state.restart_required;
+  const configError = document.getElementById("config-error");
+  if (state.config_error) {
+    configError.hidden = false;
+    const detail = String(state.config_error).replace(/\.*$/, "");
+    configError.textContent = "Config error: " + detail +
+      ". PTZ control is off until a valid config is saved. The file on disk is unchanged.";
+  } else if (state.control_enabled === false) {
+    configError.hidden = false;
+    configError.textContent = "PTZ control is off until a valid config is saved.";
+  } else {
+    configError.hidden = true;
+    configError.textContent = "";
+  }
   document.getElementById("camera").textContent = state.selected_camera || "none";
   const axes = document.getElementById("axes");
   axes.replaceChildren();
@@ -921,7 +935,10 @@ async function loadForm() {
   await loadSerialPorts();
   const response = await fetch("/api/config.json");
   if (!response.ok) {
-    setMsg(await response.text() + " Use advanced YAML mode to repair the file.");
+    const detail = (await response.text()).replace(/\.*$/, "");
+    setMsg(detail + ". Use advanced YAML mode to repair the file.");
+    document.getElementById("advanced").checked = true;
+    setAdvanced(true);
     return;
   }
   config = await response.json();

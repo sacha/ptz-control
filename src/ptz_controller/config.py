@@ -97,6 +97,25 @@ class AppConfig:
     serial_ports: tuple[SerialPortConfig, ...] = ()
 
 
+DEFAULT_WEB = WebConfig(enabled=True, host="0.0.0.0", port=8080)
+
+_FALLBACK_YAML = """
+joystick:
+  name_contains: unconfigured
+  path: null
+  repeat_hz: 10
+  pan: {code: null, invert: false, deadzone: 0.08, expo: 0.3}
+  tilt: {code: null, invert: false, deadzone: 0.08, expo: 0.3}
+  zoom: {code: null, invert: false, deadzone: 0.10, expo: 0.2}
+cameras: []
+buttons: []
+web:
+  enabled: true
+  host: 0.0.0.0
+  port: 8080
+"""
+
+
 def owns_serial(config: AppConfig) -> bool:
     """True when this Pi opens the USB RS-485 adapter and drives every camera."""
 
@@ -111,7 +130,39 @@ def load_config(path: str | Path) -> AppConfig:
         text = source.read_text(encoding="utf-8")
     except FileNotFoundError as exc:
         raise ConfigError(f"config not found: {source}") from exc
+    except OSError as exc:
+        raise ConfigError(f"config could not be read: {source}: {exc}") from exc
+    except UnicodeDecodeError as exc:
+        raise ConfigError(f"config is not valid UTF-8: {source}") from exc
     return loads_config(text)
+
+
+def fallback_config(web: WebConfig | None = None) -> AppConfig:
+    """Safe in-memory config used while the file on disk is invalid."""
+
+    config = loads_config(_FALLBACK_YAML)
+    chosen = DEFAULT_WEB if web is None else web
+    return replace(
+        config,
+        web=WebConfig(enabled=True, host=chosen.host, port=chosen.port),
+    )
+
+
+def peek_web_config(path: str | Path) -> WebConfig:
+    """Read web bind settings without requiring the rest of the file to be valid."""
+
+    source = Path(path)
+    try:
+        raw = yaml.safe_load(source.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, yaml.YAMLError):
+        return DEFAULT_WEB
+    if not isinstance(raw, dict):
+        return DEFAULT_WEB
+    try:
+        parsed = _web(raw.get("web"))
+    except ConfigError:
+        return DEFAULT_WEB
+    return WebConfig(enabled=True, host=parsed.host, port=parsed.port)
 
 
 def loads_config(text: str) -> AppConfig:

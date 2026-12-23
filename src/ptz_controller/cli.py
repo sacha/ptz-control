@@ -3,15 +3,11 @@
 from __future__ import annotations
 
 import argparse
-import logging
 
 from ptz_controller import __version__
-from ptz_controller.config import ConfigError, load_config
 from ptz_controller.joystick import dump_devices
 from ptz_controller.logging_setup import setup_logging
 from ptz_controller.service import run
-
-logger = logging.getLogger(__name__)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -42,12 +38,7 @@ def main(argv: list[str] | None = None) -> int:
         return dump_devices(args.device)
 
     try:
-        config = load_config(args.config)
-    except ConfigError as exc:
-        logger.error("%s", exc)
-        return 78
-    try:
-        run(config, args.config)
+        run(args.config)
     except KeyboardInterrupt:
         return 0
     return 0
