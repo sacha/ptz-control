@@ -86,10 +86,51 @@ class ButtonBinding:
         return self.action.split(":", 1)[1]
 
 
+@dataclass(frozen=True)
+class MacroStep:
+    camera: str
+    action: str
+    preset: int | None = None
+    pulse_ms: int | None = None
+    step: float | None = None
+
+    @property
+    def kind(self) -> str:
+        return self.action.split(":", 1)[0]
+
+    @property
+    def target(self) -> str:
+        return self.action.split(":", 1)[1]
+
+
+@dataclass(frozen=True)
+class Macro:
+    name: str
+    steps: tuple[MacroStep, ...]
+
+
+@dataclass
+class _MacroPulse:
+    due: float
+    camera: str
+    pan: float
+    tilt: float
+    zoom: float
+    focus: int
+    iris: int
+
+
 class Dispatcher:
-    def __init__(self, bindings: list[ButtonBinding], hub: object, companion: object) -> None:
+    def __init__(
+        self,
+        bindings: list[ButtonBinding],
+        hub: object,
+        companion: object,
+        macros: list[Macro] | tuple[Macro, ...] | None = None,
+    ) -> None:
         self._hub = hub
         self._companion = companion
+        self._macros = {macro.name: macro for macro in (macros or ())}
         self._by_code: dict[int, ButtonBinding] = {}
         for binding in bindings:
             if binding.code is None:
@@ -98,6 +139,7 @@ class Dispatcher:
         self._pulses: list[tuple[float, ButtonBinding]] = []
         self._save_held: set[int] = set()
         self._step_motion: tuple[float, float, float] | None = None
+        self._macro_pulses: list[_MacroPulse] = []
 
     def handle_key(self, code: int, value: int, now: float) -> None:
         # 2 is the kernel auto-repeat. A PTZ binding wants the real edges.
@@ -116,6 +158,12 @@ class Dispatcher:
         )
         if binding.kind == "companion":
             self._companion_edge(binding, value)
+            return
+        if binding.kind == "macro":
+            if value == 1 and binding.edge in {"press", "down"}:
+                self._run_macro(binding.target, now)
+            elif value == 0 and binding.edge == "up":
+                self._run_macro(binding.target, now)
             return
         if binding.target in LENS_DIRECTION:
             self._lens_edge(binding, value, now)
@@ -151,6 +199,25 @@ class Dispatcher:
                 if binding.target in STEP_DIRECTION:
                     self._repeat_step()
         self._pulses = pending
+        held: list[_MacroPulse] = []
+        for pulse in self._macro_pulses:
+            if pulse.due <= now:
+                self._hub.motion_on_camera(
+                    pulse.camera, 0.0, 0.0, 0.0, 0, 0, active=False
+                )
+            else:
+                held.append(pulse)
+                if pulse.pan or pulse.tilt or pulse.zoom:
+                    self._hub.motion_on_camera(
+                        pulse.camera,
+                        pulse.pan,
+                        pulse.tilt,
+                        pulse.zoom,
+                        pulse.focus,
+                        pulse.iris,
+                        active=True,
+                    )
+        self._macro_pulses = held
 
     def _companion_edge(self, binding: ButtonBinding, value: int) -> None:
         if binding.edge == "hold":
@@ -256,3 +323,80 @@ class Dispatcher:
             hub.select_camera(binding.camera)
         else:
             logger.error("unknown ptz action %s", binding.action)
+
+    def _run_macro(self, name: str, now: float) -> None:
+        macro = self._macros.get(name)
+        if macro is None:
+            logger.error("unknown macro %s", name)
+            return
+        logger.info("macro name=%s steps=%s", name, len(macro.steps))
+        for step in macro.steps:
+            self._run_macro_step(step, now)
+
+    def _run_macro_step(self, step: MacroStep, now: float) -> None:
+        name = step.target
+        camera = step.camera
+        hub = self._hub
+        if name == "select_camera":
+            hub.select_camera(camera)
+            return
+        if name in LENS_DIRECTION:
+            axis, direction = LENS_DIRECTION[name]
+            focus = direction if axis == "focus" else 0
+            iris = direction if axis == "iris" else 0
+            hub.motion_on_camera(camera, 0.0, 0.0, 0.0, focus, iris, active=True)
+            pulse_ms = step.pulse_ms if step.pulse_ms is not None else DEFAULT_STEP_PULSE_MS
+            self._replace_macro_pulse(
+                _MacroPulse(now + pulse_ms / 1000.0, camera, 0.0, 0.0, 0.0, focus, iris)
+            )
+            return
+        if name in STEP_DIRECTION:
+            if step.step is None:
+                logger.error("macro step %s on %s is missing step", name, camera)
+                return
+            axis, direction = STEP_DIRECTION[name]
+            amount = float(step.step) * direction
+            pan = amount if axis == "pan" else 0.0
+            tilt = amount if axis == "tilt" else 0.0
+            zoom = amount if axis == "zoom" else 0.0
+            hub.motion_on_camera(camera, pan, tilt, zoom, 0, 0, active=True)
+            pulse_ms = step.pulse_ms if step.pulse_ms is not None else DEFAULT_STEP_PULSE_MS
+            self._replace_macro_pulse(
+                _MacroPulse(now + pulse_ms / 1000.0, camera, pan, tilt, zoom, 0, 0)
+            )
+            return
+        if name == "preset_store":
+            hub.action_on_camera(camera, "preset_store", step.preset or 0)
+        elif name == "preset_recall":
+            if self._save_held:
+                hub.action_on_camera(camera, "preset_store", step.preset or 0)
+            else:
+                hub.action_on_camera(camera, "preset_recall", step.preset or 0)
+        elif name == "preset_clear":
+            hub.action_on_camera(camera, "preset_clear", step.preset or 0)
+        elif name == "wb_auto":
+            hub.action_on_camera(camera, "wb_auto", 0)
+        elif name == "wb_one_push":
+            hub.action_on_camera(camera, "wb_one_push", 0)
+        elif name == "focus_auto":
+            hub.action_on_camera(camera, "focus_auto", 0)
+        elif name == "focus_manual":
+            hub.action_on_camera(camera, "focus_manual", 0)
+        elif name == "focus_one_push":
+            hub.action_on_camera(camera, "focus_one_push", 0)
+        elif name == "iris_auto":
+            hub.action_on_camera(camera, "iris_auto", 0)
+        elif name == "menu_on":
+            hub.action_on_camera(camera, "menu_on", 0)
+        elif name == "menu_off":
+            hub.action_on_camera(camera, "menu_off", 0)
+        elif name == "menu_toggle":
+            hub.action_on_camera(camera, "menu_toggle", 0)
+        elif name == "home":
+            hub.action_on_camera(camera, "home", 0)
+        else:
+            logger.error("unknown macro action %s", step.action)
+
+    def _replace_macro_pulse(self, pulse: _MacroPulse) -> None:
+        self._macro_pulses = [item for item in self._macro_pulses if item.camera != pulse.camera]
+        self._macro_pulses.append(pulse)

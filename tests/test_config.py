@@ -48,6 +48,11 @@ def test_example_config_loads_with_axes_unset():
     assert pan_up.edge == "press"
     zoom_down = next(binding for binding in config.buttons if binding.action == "ptz:zoom_down")
     assert zoom_down.step == 0.5
+    assert config.macros[0].name == "scene-wide"
+    assert [step.camera for step in config.macros[0].steps] == ["astra", "cam2"]
+    assert [step.preset for step in config.macros[0].steps] == [7, 3]
+    scene = next(binding for binding in config.buttons if binding.action == "macro:scene-wide")
+    assert scene.edge == "press"
 
 
 def test_two_serial_protocols_cannot_share_a_port(tmp_path):

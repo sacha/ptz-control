@@ -15,6 +15,8 @@ from ptz_controller.actions import (
     MODIFIER_PTZ,
     STEP_DIRECTION,
     ButtonBinding,
+    Macro,
+    MacroStep,
 )
 from ptz_controller.companion import ENDPOINTS, CompanionAction, CompanionConnection
 
@@ -109,6 +111,7 @@ class AppConfig:
     companion: CompanionConfig
     buttons: list[ButtonBinding]
     serial_ports: tuple[SerialPortConfig, ...] = ()
+    macros: tuple[Macro, ...] = ()
 
 
 DEFAULT_WEB = WebConfig(
@@ -208,6 +211,7 @@ def loads_config(text: str) -> AppConfig:
             "station",
             "web",
             "companion",
+            "macros",
             "buttons",
         },
         "config",
@@ -223,6 +227,7 @@ def loads_config(text: str) -> AppConfig:
         if default not in ids:
             raise ConfigError(f"default_camera {default!r} is not in cameras")
     companion = _companion(raw.get("companion") or {})
+    macros = _macros(raw.get("macros") or [], ids)
     return AppConfig(
         joystick=_joystick(raw["joystick"]),
         cameras=tuple(cameras),
@@ -230,8 +235,9 @@ def loads_config(text: str) -> AppConfig:
         station=_station(raw.get("station")),
         web=_web(raw.get("web")),
         companion=companion,
-        buttons=_buttons(raw.get("buttons") or [], companion, ids),
+        buttons=_buttons(raw.get("buttons") or [], companion, ids, macros),
         serial_ports=serial_ports,
+        macros=macros,
     )
 
 
@@ -296,6 +302,7 @@ def form_config_mapping(text: str) -> dict:
     web.setdefault("port", config.web.port)
     web["serial_limit"] = config.web.serial_limit
     mapping["web"] = web
+    mapping.setdefault("macros", [])
     return mapping
 
 
@@ -713,15 +720,121 @@ def _action(name: str, raw: object, connections: dict[str, CompanionConnection])
     )
 
 
+def _macros(raw: object, camera_ids: set[str]) -> tuple[Macro, ...]:
+    if not isinstance(raw, list):
+        raise ConfigError("macros must be a list")
+    macros: list[Macro] = []
+    seen: set[str] = set()
+    for index, item in enumerate(raw):
+        macro = _macro(index, item, camera_ids)
+        if macro.name in seen:
+            raise ConfigError(f"macros[{index}] reuses name {macro.name!r}")
+        seen.add(macro.name)
+        macros.append(macro)
+    return tuple(macros)
+
+
+def _macro(index: int, raw: object, camera_ids: set[str]) -> Macro:
+    where = f"macros[{index}]"
+    data = _mapping(raw, where)
+    _reject_unknown(data, {"name", "steps"}, where)
+    name = _station_name(data.get("name"), f"{where}.name")
+    steps_raw = data.get("steps")
+    if not isinstance(steps_raw, list) or not steps_raw:
+        raise ConfigError(f"{where}.steps must be a non-empty list")
+    steps = tuple(
+        _macro_step(where, step_index, item, camera_ids)
+        for step_index, item in enumerate(steps_raw)
+    )
+    return Macro(name=name, steps=steps)
+
+
+def _macro_step(
+    macro_where: str, index: int, raw: object, camera_ids: set[str]
+) -> MacroStep:
+    where = f"{macro_where}.steps[{index}]"
+    data = _mapping(raw, where)
+    _reject_unknown(data, {"camera", "action", "preset", "pulse_ms", "step"}, where)
+    camera = _str(data.get("camera"), f"{where}.camera")
+    if camera not in camera_ids:
+        raise ConfigError(f"{where} references unknown camera {camera!r}")
+    action = _str(data.get("action"), f"{where}.action")
+    if action.count(":") != 1:
+        raise ConfigError(f"{where}.action must look like ptz:<name>")
+    kind, target = action.split(":", 1)
+    if kind != "ptz":
+        raise ConfigError(f"{where}.action must be a ptz action")
+    preset = data.get("preset")
+    pulse = data.get("pulse_ms")
+    if preset is not None:
+        preset = _int(preset, f"{where}.preset", minimum=0, maximum=255)
+    if pulse is not None:
+        pulse = _int(pulse, f"{where}.pulse_ms", minimum=1, maximum=5000)
+    step = data.get("step")
+    if step is not None:
+        step = _step_amount(step, f"{where}.step")
+    _check_macro_step(where, target, preset, pulse, step)
+    return MacroStep(camera=camera, action=action, preset=preset, pulse_ms=pulse, step=step)
+
+
+def _check_macro_step(
+    where: str,
+    target: str,
+    preset: int | None,
+    pulse: int | None,
+    step: float | None,
+) -> None:
+    if target == "select_camera":
+        if preset is not None or pulse is not None or step is not None:
+            raise ConfigError(f"{where} select_camera does not take preset, pulse_ms, or step")
+        return
+    if target in MODIFIER_PTZ:
+        raise ConfigError(f"{where} {target} cannot run inside a macro")
+    if target in LENS_DIRECTION:
+        if preset is not None:
+            raise ConfigError(f"{where} does not take preset")
+        if step is not None:
+            raise ConfigError(f"{where} does not take step")
+        if pulse is None:
+            raise ConfigError(
+                f"{where} {target} needs pulse_ms so the axis is stopped again"
+            )
+        return
+    if target in STEP_DIRECTION:
+        if preset is not None:
+            raise ConfigError(f"{where} {target} does not take preset")
+        if step is None:
+            raise ConfigError(f"{where} {target} requires step")
+        return
+    if step is not None:
+        raise ConfigError(f"{where} {target} does not take step")
+    if target not in DISCRETE_PTZ:
+        known = ", ".join(
+            sorted(set(LENS_DIRECTION) | set(STEP_DIRECTION) | DISCRETE_PTZ | {"select_camera"})
+        )
+        raise ConfigError(f"{where} unknown ptz action {target!r}; known: {known}")
+    if pulse is not None:
+        raise ConfigError(f"{where} {target} does not take pulse_ms")
+    needs_preset = target in {"preset_store", "preset_recall", "preset_clear"}
+    if needs_preset and preset is None:
+        raise ConfigError(f"{where} {target} requires preset")
+    if not needs_preset and preset is not None:
+        raise ConfigError(f"{where} {target} does not take preset")
+
+
 def _buttons(
-    raw: object, companion: CompanionConfig, camera_ids: set[str]
+    raw: object,
+    companion: CompanionConfig,
+    camera_ids: set[str],
+    macros: tuple[Macro, ...],
 ) -> list[ButtonBinding]:
     if not isinstance(raw, list):
         raise ConfigError("buttons must be a list")
     bindings: list[ButtonBinding] = []
     seen: dict[int, str] = {}
+    macro_names = {macro.name for macro in macros}
     for index, item in enumerate(raw):
-        binding = _button(index, item, companion, camera_ids)
+        binding = _button(index, item, companion, camera_ids, macro_names)
         if binding.code is not None:
             other = seen.get(binding.code)
             if other is not None:
@@ -734,7 +847,11 @@ def _buttons(
 
 
 def _button(
-    index: int, raw: object, companion: CompanionConfig, camera_ids: set[str]
+    index: int,
+    raw: object,
+    companion: CompanionConfig,
+    camera_ids: set[str],
+    macro_names: set[str],
 ) -> ButtonBinding:
     where = f"buttons[{index}]"
     data = _mapping(raw, where)
@@ -747,7 +864,9 @@ def _button(
         raise ConfigError(f"{where}.edge must be one of {', '.join(sorted(EDGES))}")
     action = _str(data.get("action"), f"{where}.action")
     if action.count(":") != 1:
-        raise ConfigError(f"{where}.action must look like companion:<id> or ptz:<name>")
+        raise ConfigError(
+            f"{where}.action must look like companion:<id>, ptz:<name>, or macro:<name>"
+        )
     kind, target = action.split(":", 1)
     preset = data.get("preset")
     pulse = data.get("pulse_ms")
@@ -770,8 +889,17 @@ def _button(
             )
     elif kind == "ptz":
         _check_ptz_binding(where, target, edge, preset, pulse, camera, camera_ids, step)
+    elif kind == "macro":
+        if target not in macro_names:
+            raise ConfigError(f"{where} references unknown macro {target!r}")
+        if edge == "hold":
+            raise ConfigError(f"{where} macro is a one-shot; use edge press, down, or up")
+        if preset is not None or pulse is not None or camera is not None or step is not None:
+            raise ConfigError(
+                f"{where} macro binding does not take preset, pulse_ms, camera, or step"
+            )
     else:
-        raise ConfigError(f"{where}.action kind must be companion or ptz")
+        raise ConfigError(f"{where}.action kind must be companion, ptz, or macro")
     return ButtonBinding(
         name=name,
         code=_code(data.get("code"), where),

@@ -23,7 +23,7 @@ const HELP = {
   section_config: "This form edits every setting the service loads. Save writes /etc/ptz-controller/config.yaml. Hover or tap a question mark for that field. On a narrow screen, tap the question mark to open the note and tap elsewhere to close it.",
   advanced: "Opens the raw YAML for the same file. Use this to repair an invalid file, keep comments, or change a code the form shows as a plain value. Saving YAML replaces the file after validation. A later form save rewrites the YAML and drops comments.",
   yaml_editor: "This is the service YAML. Saving validates the text, replaces the file, and reloads joystick, camera, serial, station, and button settings. Comments are kept. Web bind changes still need a restart.",
-  save_form: "Validates the form and writes the config file. Joystick, camera, serial, station, Companion, and button changes apply in the running service. A change to web enabled, host, or port is saved and takes effect after a restart.",
+  save_form: "Validates the form and writes the config file. Joystick, camera, serial, station, Companion, macro, and button changes apply in the running service. A change to web enabled, host, or port is saved and takes effect after a restart.",
   reload_form: "Reloads the form from the file on disk and discards unsaved edits in the form.",
   save_yaml: "Validates this YAML, replaces the config file, and reloads the running service. Comments in the text are kept.",
   reload_yaml: "Reloads the YAML editor from the file on disk and discards unsaved YAML edits.",
@@ -86,15 +86,27 @@ const HELP = {
   companion_column: "Companion column on that page. Columns are 0-based, so the first column is 0.",
   companion_endpoint: "HTTP location endpoint: press, down, up, rotate-left, or rotate-right. A Companion hold binding sends down and then up. Other edges send this endpoint.",
   companion_new_action: "Name for a new Companion action. Add action uses the first connection, page 1, row 0, column 0, and endpoint press.",
-  section_buttons: "Each binding maps one joystick button code to a camera action or a Companion action. Two bindings cannot use the same code. A null code is a template and is ignored until you set a code. Drag a binding to change this list. The order is only for reading the form. Button behavior follows each code.",
+  section_macros: "A macro is a named sequence of camera actions. One button can run the whole sequence, such as camera 1 to preset 7, camera 2 to preset 3, and camera 3 to preset 1. Each step names a camera. Existing single-action bindings stay as they are.",
+  macro_name: "Name of this macro, 1 to 32 letters, digits, dot, underscore, or hyphen. A button binding uses macro plus this name. Each name must be unique.",
+  macro_delete: "Removes this macro from the form. A button that still names it will fail validation until you change that binding.",
+  macro_step_camera: "Camera this step sends to. Serial cameras (Pelco-D, Pelco-P, VISCA serial) and VISCA-over-IP cameras both work. The selected camera does not change unless the step is select_camera.",
+  macro_step_action: "Existing PTZ action for this step. Preset recall, store, and clear need preset. Lens actions need pulse ms. Pan, tilt, and zoom steps need step. preset_save cannot run inside a macro.",
+  macro_step_preset: "Preset number for recall, store, or clear on this step's camera. Pelco-D and Pelco-P use 1 to 255. VISCA sends the byte as given, 0 to 127.",
+  macro_step_pulse: "Length of a one-shot drive on this step's camera, in milliseconds. Lens actions require it. Pan, tilt, and zoom steps use 100 when omitted.",
+  macro_step_step: "Drive amount for a pan, tilt, or zoom step on this camera. Greater than 0 and at most 1.",
+  macro_step_delete: "Removes this step from the macro. A macro must keep at least one step.",
+  macro_add_step: "Adds another camera action to this macro. Steps run in this list order.",
+  macro_add: "Adds a named macro with one preset-recall step on the first camera.",
+  section_buttons: "Each binding maps one joystick button code to a camera action, a Companion action, or a macro. Two bindings cannot use the same code. A null code is a template and is ignored until you set a code. Drag a binding to change this list. The order is only for reading the form. Button behavior follows each code.",
   button_drag: "Drag this handle to move the binding up or down. The order is only for reading the form.",
   button_delete: "Removes this binding from the form. Save config writes the shorter list.",
   button_name: "Label shown on the Joystick tab. It does not change what the button does.",
   button_code: "Evdev button code. Type a decimal code or a name from dump-devices. Empty leaves a template that is skipped. On the Farm Sim side panel, pick the mapped control name. A code that is not in that map stays a plain value and is changed in advanced YAML.",
   button_edge: "When the binding fires. press or down fires on key down. up fires on release. hold fires on down and up. Kernel auto-repeat is ignored. Lens drive needs hold, or press with pulse ms. Step, preset, and select camera cannot use hold.",
-  button_kind: "ptz runs a local camera action. companion presses a Companion action defined above.",
+  button_kind: "ptz runs a local camera action. companion presses a Companion action defined above. macro runs a named sequence of camera actions.",
   button_ptz: "Camera action for this button. select_camera needs camera. Preset recall, store, and clear need preset. Lens actions need hold or pulse ms. Pan, tilt, and zoom steps need step. preset_save is a modifier: while held, a preset_recall press stores that preset.",
   button_companion: "Companion action this button runs. The name must match an action in the Companion section.",
+  button_macro: "Macro this button runs. The name must match a macro in the Macros section. The binding is a one-shot: press, down, or up.",
   button_camera: "Camera id this station selects. select_camera changes which camera this station sends to. It does not take the other station's camera by itself.",
   button_preset: "Preset number for recall, store, or clear. Pelco-D and Pelco-P use 1 to 255. VISCA sends the byte as given, 0 to 127. Set it to what the camera expects.",
   button_pulse: "Length of a one-shot drive, in milliseconds. For lens actions with edge press, the stop is sent when the pulse ends. For pan, tilt, and zoom steps, omitted means 100. Hold bindings must not set pulse ms.",
@@ -512,6 +524,9 @@ function companionActionIds() {
   const actions = config && config.companion && config.companion.actions;
   return actions ? Object.keys(actions) : [];
 }
+function macroIds() {
+  return (config && config.macros ? config.macros : []).map(macro => macro.name).filter(Boolean);
+}
 function render() {
   if (!state) return;
   const role = document.getElementById("role");
@@ -920,13 +935,13 @@ function buttonCard(binding, index) {
   card.className = "card binding-card";
   card.dataset.button = String(index);
   const parts = String(binding.action || "ptz:home").split(":");
-  const kind = parts[0] === "companion" ? "companion" : "ptz";
+  const kind = parts[0] === "companion" || parts[0] === "macro" ? parts[0] : "ptz";
   const target = parts[1] || "home";
   const name = textInput(binding.name, {dataset: {field: "name"}});
   const code = codeControl(binding.code, "code", "button");
   const edge = selectInput(["press", "down", "up", "hold"], binding.edge || "press");
   edge.dataset.field = "edge";
-  const kindSelect = selectInput(["ptz", "companion"], kind);
+  const kindSelect = selectInput(["ptz", "companion", "macro"], kind);
   kindSelect.dataset.field = "kind";
   const ptzTarget = selectInput(META.ptz_actions, kind === "ptz" ? target : "home");
   ptzTarget.dataset.field = "ptz_target";
@@ -935,6 +950,10 @@ function buttonCard(binding, index) {
     kind === "companion" ? target : (companionActionIds()[0] || "")
   );
   companionTarget.dataset.field = "companion_target";
+  const macroChoices = macroIds().slice();
+  if (kind === "macro" && target && !macroChoices.includes(target)) macroChoices.push(target);
+  const macroTarget = selectInput(macroChoices.length ? macroChoices : [""], kind === "macro" ? target : (macroChoices[0] || ""));
+  macroTarget.dataset.field = "macro_target";
   const camera = selectInput(cameraIds().length ? cameraIds() : [""], binding.camera || "");
   camera.dataset.field = "camera";
   const preset = numberInput(binding.preset, {dataset: {field: "preset"}});
@@ -975,6 +994,7 @@ function buttonCard(binding, index) {
     field("kind", kindSelect, "button_kind"),
     field("PTZ action", ptzTarget, "button_ptz"),
     field("Companion action", companionTarget, "button_companion"),
+    field("macro", macroTarget, "button_macro"),
     field("camera", camera, "button_camera"),
     field("preset", preset, "button_preset"),
     field("pulse ms", pulse, "button_pulse"),
@@ -982,22 +1002,116 @@ function buttonCard(binding, index) {
   );
   function sync() {
     const isCompanion = kindSelect.value === "companion";
+    const isMacro = kindSelect.value === "macro";
     const action = ptzTarget.value;
     const lens = META.lens_actions.includes(action);
     const stepped = META.step_actions.includes(action);
-    ptzTarget.parentElement.classList.toggle("hidden", isCompanion);
+    ptzTarget.parentElement.classList.toggle("hidden", isCompanion || isMacro);
     companionTarget.parentElement.classList.toggle("hidden", !isCompanion);
-    camera.parentElement.classList.toggle("hidden", isCompanion || action !== "select_camera");
+    macroTarget.parentElement.classList.toggle("hidden", !isMacro);
+    camera.parentElement.classList.toggle("hidden", isCompanion || isMacro || action !== "select_camera");
     preset.parentElement.classList.toggle(
       "hidden",
-      isCompanion || !META.preset_actions.includes(action)
+      isCompanion || isMacro || !META.preset_actions.includes(action)
     );
-    pulse.parentElement.classList.toggle("hidden", isCompanion || !(lens || stepped));
-    step.parentElement.classList.toggle("hidden", isCompanion || !stepped);
+    pulse.parentElement.classList.toggle("hidden", isCompanion || isMacro || !(lens || stepped));
+    step.parentElement.classList.toggle("hidden", isCompanion || isMacro || !stepped);
   }
   kindSelect.addEventListener("change", sync);
   ptzTarget.addEventListener("change", sync);
   sync();
+  return card;
+}
+function macroStepActions() {
+  return (META.ptz_actions || []).filter((name) => name !== "preset_save");
+}
+function macroStepCard(step, macroIndex, stepIndex) {
+  const card = document.createElement("div");
+  card.className = "card macro-step";
+  card.dataset.macroStep = String(stepIndex);
+  const cameras = cameraIds();
+  const cameraChoices = cameras.slice();
+  if (step.camera && !cameraChoices.includes(step.camera)) cameraChoices.push(step.camera);
+  const camera = selectInput(cameraChoices.length ? cameraChoices : [""], step.camera || cameraChoices[0] || "");
+  camera.dataset.field = "camera";
+  const parts = String(step.action || "ptz:preset_recall").split(":");
+  const actionName = parts[1] || "preset_recall";
+  const actions = macroStepActions();
+  const action = selectInput(actions.length ? actions : ["preset_recall"], actions.includes(actionName) ? actionName : "preset_recall");
+  action.dataset.field = "action";
+  const preset = numberInput(step.preset, {dataset: {field: "preset"}});
+  const pulse = numberInput(step.pulse_ms, {dataset: {field: "pulse_ms"}});
+  const stepAmount = numberInput(step.step, {dataset: {field: "step"}});
+  const remove = document.createElement("button");
+  remove.type = "button";
+  remove.textContent = "Delete step";
+  remove.setAttribute("aria-label", "Delete this macro step");
+  remove.addEventListener("click", () => {
+    const next = collectForm();
+    const macro = next.macros[macroIndex];
+    if (!macro) return;
+    macro.steps.splice(stepIndex, 1);
+    config = next;
+    renderForm();
+  });
+  card.append(
+    field("camera", camera, "macro_step_camera"),
+    field("PTZ action", action, "macro_step_action"),
+    field("preset", preset, "macro_step_preset"),
+    field("pulse ms", pulse, "macro_step_pulse"),
+    field("step", stepAmount, "macro_step_step"),
+    remove,
+    helpButton("macro_step_delete", "Delete step")
+  );
+  function sync() {
+    const name = action.value;
+    const lens = META.lens_actions.includes(name);
+    const stepped = META.step_actions.includes(name);
+    preset.parentElement.classList.toggle("hidden", !META.preset_actions.includes(name));
+    pulse.parentElement.classList.toggle("hidden", !(lens || stepped));
+    stepAmount.parentElement.classList.toggle("hidden", !stepped);
+  }
+  action.addEventListener("change", sync);
+  sync();
+  return card;
+}
+function macroCard(macro, index) {
+  const card = document.createElement("div");
+  card.className = "card macro-card";
+  card.dataset.macro = String(index);
+  const name = textInput(macro.name, {dataset: {field: "name"}});
+  const remove = document.createElement("button");
+  remove.type = "button";
+  remove.textContent = "Delete macro";
+  remove.setAttribute("aria-label", "Delete this macro");
+  remove.addEventListener("click", () => {
+    const next = collectForm();
+    next.macros.splice(index, 1);
+    config = next;
+    renderForm();
+  });
+  card.append(
+    field("name", name, "macro_name"),
+    remove,
+    helpButton("macro_delete", "Delete macro")
+  );
+  (macro.steps || []).forEach((step, stepIndex) => {
+    card.append(macroStepCard(step || {}, index, stepIndex));
+  });
+  const addStep = document.createElement("button");
+  addStep.type = "button";
+  addStep.textContent = "Add step";
+  addStep.addEventListener("click", () => {
+    const next = collectForm();
+    const current = next.macros[index];
+    if (!current) return;
+    const first = (next.cameras[0] && next.cameras[0].id) || "";
+    current.steps = current.steps || [];
+    current.steps.push({camera: first, action: "ptz:preset_recall", preset: 1});
+    config = next;
+    renderForm();
+  });
+  card.append(addStep, helpButton("macro_add_step", "Add step"));
   return card;
 }
 function renderForm() {
@@ -1249,6 +1363,33 @@ function renderForm() {
   companionBox.append(field("new action", newAction, "companion_new_action"), addAction);
   form.append(companionBox);
 
+  const macrosBox = document.createElement("fieldset");
+  setLegend(macrosBox, "Macros", "section_macros");
+  const macrosNote = document.createElement("p");
+  macrosNote.className = "note";
+  macrosNote.textContent = "Each macro is a named sequence of camera actions. "
+    + "A button with kind macro runs every step, each on the camera named in that step.";
+  macrosBox.append(macrosNote);
+  (config.macros || []).forEach((macro, index) => {
+    macrosBox.append(macroCard(macro || {}, index));
+  });
+  const addMacro = document.createElement("button");
+  addMacro.type = "button";
+  addMacro.textContent = "Add macro";
+  addMacro.addEventListener("click", () => {
+    const next = collectForm();
+    next.macros = next.macros || [];
+    const first = (next.cameras[0] && next.cameras[0].id) || "";
+    next.macros.push({
+      name: "macro-" + (next.macros.length + 1),
+      steps: [{camera: first, action: "ptz:preset_recall", preset: 1}]
+    });
+    config = next;
+    renderForm();
+  });
+  macrosBox.append(addMacro, helpButton("macro_add", "Add macro"));
+  form.append(macrosBox);
+
   const buttonsBox = document.createElement("fieldset");
   setLegend(buttonsBox, "Button bindings", "section_buttons");
   const buttonsNote = document.createElement("p");
@@ -1370,7 +1511,8 @@ function collectForm() {
       connections: {},
       actions: {}
     },
-    buttons: []
+    buttons: [],
+    macros: []
   };
   if (document.getElementById("station-enabled").checked) {
     payload.station = {
@@ -1404,11 +1546,40 @@ function collectForm() {
       endpoint: card.querySelector('[data-field="endpoint"]').value
     };
   }
+  for (const card of document.querySelectorAll("[data-macro]")) {
+    const steps = [];
+    for (const stepCard of card.querySelectorAll("[data-macro-step]")) {
+      const action = stepCard.querySelector('[data-field="action"]').value;
+      const step = {
+        camera: stepCard.querySelector('[data-field="camera"]').value,
+        action: "ptz:" + action
+      };
+      if (META.preset_actions.includes(action)) {
+        step.preset = parseOptionalNumber(stepCard.querySelector('[data-field="preset"]').value);
+      }
+      if (META.lens_actions.includes(action)) {
+        const pulse = parseOptionalNumber(stepCard.querySelector('[data-field="pulse_ms"]').value);
+        if (pulse != null) step.pulse_ms = pulse;
+      }
+      if (META.step_actions.includes(action)) {
+        step.step = parseOptionalNumber(stepCard.querySelector('[data-field="step"]').value);
+        const pulse = parseOptionalNumber(stepCard.querySelector('[data-field="pulse_ms"]').value);
+        if (pulse != null) step.pulse_ms = pulse;
+      }
+      steps.push(step);
+    }
+    payload.macros.push({
+      name: card.querySelector('[data-field="name"]').value.trim(),
+      steps
+    });
+  }
   for (const card of document.querySelectorAll("[data-button]")) {
     const kind = card.querySelector('[data-field="kind"]').value;
     const target = kind === "companion"
       ? card.querySelector('[data-field="companion_target"]').value
-      : card.querySelector('[data-field="ptz_target"]').value;
+      : kind === "macro"
+        ? card.querySelector('[data-field="macro_target"]').value
+        : card.querySelector('[data-field="ptz_target"]').value;
     const binding = {
       name: card.querySelector('[data-field="name"]').value.trim(),
       code: parseCode(codeFieldText(card.querySelector('[data-field="code"]'))),
