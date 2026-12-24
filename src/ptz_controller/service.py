@@ -392,7 +392,11 @@ def _session(device, live, stick, mapper, trigger, owner, control, stop) -> None
         interval = 1.0 / config.joystick.repeat_hz
         values = {
             name: _drive_value(
-                getattr(config.joystick, name), raw, watched, stick_set.use_fine
+                getattr(config.joystick, name),
+                raw,
+                watched,
+                stick_set.use_fine,
+                config.joystick.fine_speed,
             )
             for name in ("pan", "tilt", "zoom")
         }
@@ -488,12 +492,16 @@ def _read_code(
 
 
 def _drive_value(
-    axis, raw: dict[int, int], watched: dict, use_fine: bool
+    axis,
+    raw: dict[int, int],
+    watched: dict,
+    use_fine: bool,
+    fine_speed: float = FINE_SPEED,
 ) -> tuple[int | None, float, int | None, float]:
     fine_code = getattr(axis, "fine_code", None)
     if use_fine and fine_code is not None:
         value, centered, code = _read_code(fine_code, axis, raw, watched)
-        return value, centered, code, FINE_SPEED
+        return value, centered, code, fine_speed
     value, centered, code = _read_code(getattr(axis, "code", None), axis, raw, watched)
     return value, centered, code, 1.0
 

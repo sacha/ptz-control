@@ -137,11 +137,16 @@ def test_fine_drive_is_slower_than_coarse():
     raw = {0: 255, 3: 255}
     coarse = _drive_value(axis, raw, watched, use_fine=False)
     fine = _drive_value(axis, raw, watched, use_fine=True)
+    slower = _drive_value(axis, raw, watched, use_fine=True, fine_speed=0.25)
+    faster = _drive_value(axis, raw, watched, use_fine=True, fine_speed=0.75)
     assert coarse[1] == 1.0
     assert coarse[3] == 1.0
     assert fine[1] == 1.0
     assert fine[3] == FINE_SPEED
     assert fine[1] * fine[3] < coarse[1] * coarse[3]
+    assert slower[3] == 0.25
+    assert faster[3] == 0.75
+    assert slower[1] * slower[3] < fine[1] * fine[3] < faster[1] * faster[3]
 
 
 def test_stick_set_follows_the_axis_that_reports(tmp_path):
@@ -214,6 +219,55 @@ def test_fine_axis_moves_more_slowly_and_hot_reloads(tmp_path, monkeypatch, capl
         assert saved.joystick.pan.fine_code == 3
         assert saved.joystick.tilt.fine_code == 4
         assert saved.joystick.zoom.fine_code == 5
+        assert saved.joystick.fine_speed == FINE_SPEED
+    finally:
+        stop.set()
+        thread.join(timeout=3)
+
+
+def test_fine_speed_applies_to_pan_tilt_and_zoom(tmp_path, monkeypatch, caplog):
+    caplog.set_level(logging.INFO)
+    port = _free_port()
+    stick = FakeStick(
+        "/dev/input/fake-a",
+        {0: 128, 1: 128, 2: 128, 3: 128, 4: 128, 5: 128},
+    )
+    monkeypatch.setattr("ptz_controller.service.open_joystick", lambda config: stick)
+    path = tmp_path / "config.yaml"
+    path.write_text(_config(port), encoding="utf-8")
+    stop, thread = _start(path)
+    try:
+        _wait_for(f"http://127.0.0.1:{port}/")
+        _wait_until(
+            lambda: "joystick open" in caplog.text,
+            message="joystick session did not start",
+        )
+        mapping = json.loads(urllib.request.urlopen(f"http://127.0.0.1:{port}/api/config.json").read())
+        mapping["joystick"]["fine_speed"] = 0.25
+        _put_form(port, mapping)
+        stick.push_abs(3, 255)
+        stick.push_abs(4, 255)
+        stick.push_abs(5, 255)
+        _wait_until(
+            lambda: all(
+                _state(port)["axes"][name]["fine"] is True
+                and _state(port)["axes"][name]["calibrated"] == 0.25
+                for name in ("pan", "tilt", "zoom")
+            ),
+            message="fine pan, tilt, and zoom did not use the configured multiplier",
+        )
+        mapping["joystick"]["fine_speed"] = 0.75
+        _put_form(port, mapping)
+        _wait_until(
+            lambda: all(
+                _state(port)["axes"][name]["calibrated"] == 0.75
+                for name in ("pan", "tilt", "zoom")
+            ),
+            message="fine pan, tilt, and zoom did not follow the reloaded multiplier",
+        )
+        saved = load_config(path)
+        assert saved.joystick.fine_speed == 0.75
+        assert thread.is_alive()
     finally:
         stop.set()
         thread.join(timeout=3)

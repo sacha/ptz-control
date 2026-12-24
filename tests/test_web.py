@@ -63,6 +63,8 @@ def test_debug_page_saves_yaml_and_center(tmp_path):
         assert "coarse code" in script
         assert "fine code" in script
         assert "fine_code" in script
+        assert "fine speed" in script
+        assert "fine_speed" in script
         assert "Match by name" in script
         assert "/api/joysticks" in script
         assert "Scroll wheel Click" in page
@@ -127,6 +129,8 @@ def test_form_save_writes_service_config(tmp_path):
         assert mapping["station"]["serial_owner"] == "pi-1"
         assert mapping["cameras"][0]["id"] == "astra"
         assert mapping["joystick"]["pan"]["fine_code"] is None
+        assert mapping["joystick"]["fine_speed"] == 0.5
+        mapping["joystick"]["fine_speed"] = 0.25
         mapping["joystick"]["pan"]["deadzone"] = 0.12
         mapping["joystick"]["pan"]["center"] = 512
         mapping["joystick"]["pan"]["code"] = "ABS_X"
@@ -164,6 +168,7 @@ def test_form_save_writes_service_config(tmp_path):
         with urllib.request.urlopen(request) as response:
             assert response.status == 204
         saved = load_config(path)
+        assert saved.joystick.fine_speed == 0.25
         assert saved.joystick.pan.deadzone == 0.12
         assert saved.joystick.pan.center == 512
         assert saved.joystick.pan.code == 0
@@ -184,7 +189,9 @@ def test_form_save_writes_service_config(tmp_path):
         assert saved.buttons[0].camera == "astra"
         assert live.get_config().default_camera == "cam2"
         assert live.get_config().joystick.pan.deadzone == 0.12
+        assert live.get_config().joystick.fine_speed == 0.25
         reloaded = json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/api/config.json"))
+        assert reloaded["joystick"]["fine_speed"] == 0.25
         assert reloaded["station"]["id"] == "pi-2"
         assert loads_config_mapping(path.read_text(encoding="utf-8"))["web"]["port"] == 8081
         yaml_text = urllib.request.urlopen(f"http://127.0.0.1:{port}/api/config").read().decode()
@@ -607,6 +614,7 @@ FORM_HELP_KEYS = (
     "joy_name",
     "joy_path",
     "joy_repeat",
+    "joy_fine_speed",
     "section_axes",
     "axis_pan",
     "axis_tilt",
@@ -694,6 +702,7 @@ FORM_FIELD_HELP = (
     ('field("name contains", nameContains, "joy_name")', "joy_name"),
     ('field("joystick", path, "joy_path")', "joy_path"),
     ('field("repeat Hz", repeat, "joy_repeat")', "joy_repeat"),
+    ('field("fine speed", fineSpeed, "joy_fine_speed")', "joy_fine_speed"),
     ('appendCodeField(box, "coarse code", code, "axis_coarse")', "axis_coarse"),
     ('appendCodeField(box, "fine code", fineCode, "axis_fine")', "axis_fine"),
     ('field("invert", invert, "axis_invert")', "axis_invert"),

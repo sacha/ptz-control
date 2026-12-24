@@ -31,12 +31,13 @@ const HELP = {
   joy_name: "Case-insensitive substring of the evdev device name. Used when joystick is set to Match by name. Prefer a by-id path if more than one device matches, because event numbers change across boots.",
   joy_path: "Evdev path of the joystick. A chosen path wins over the name match. Match by name uses name contains. A configured path that is unplugged stays selected and is marked unavailable.",
   joy_repeat: "How often, in hertz, to resend pan, tilt, and zoom while the stick is held, and to resend a held iris or focus drive. Must be a positive number. Default 10.",
-  section_axes: "Each of pan, tilt, and zoom has a coarse code and a fine code. Fine motion is half of coarse at the same deflection. The right stick button has no code of its own; it only toggles the stick between ABS_X/ABS_Y/ABS_Z (blue) and ABS_RX/ABS_RY/ABS_RZ (red). Either set can be coarse or fine.",
+  joy_fine_speed: "Decimal multiplier for pan, tilt, and zoom fine axes. 0.5 is half of coarse speed at the same deflection. A smaller value is slower; a larger value is faster. Must be a positive number. Default 0.5.",
+  section_axes: "Each of pan, tilt, and zoom has a coarse code and a fine code. Fine speed is joystick.fine_speed times coarse at the same deflection. Default 0.5 is half speed. The right stick button has no code of its own; it only toggles the stick between ABS_X/ABS_Y/ABS_Z (blue) and ABS_RX/ABS_RY/ABS_RZ (red). Either set can be coarse or fine.",
   axis_pan: "Pan is left and right. Positive pan is camera right. Set invert if the live value moves the wrong way.",
   axis_tilt: "Tilt is up and down. Positive tilt is camera up. Set invert if the live value moves the wrong way.",
   axis_zoom: "Zoom is the twist axis on the side panel. Positive zoom is tele. Set invert if the live value moves the wrong way.",
   axis_coarse: "Evdev axis used for normal speed. Type a decimal code or a name such as ABS_X. Empty disables the coarse axis. On the Farm Sim side panel, pick the mapped control name. A code must not be reused by another axis.",
-  axis_fine: "Evdev axis used for slower motion. Fine speed is half of coarse. Empty disables the fine axis. Fine code must differ from the coarse code on the same axis.",
+  axis_fine: "Evdev axis used for fine motion. Fine speed is the fine-speed multiplier times coarse. Empty disables the fine axis. Fine code must differ from the coarse code on the same axis.",
   axis_invert: "Flips the sign of this axis before deadzone and expo. Use it when deflecting the stick moves the camera the wrong way.",
   axis_center: "Raw evdev value that means stopped. Empty uses the midpoint of the kernel min and max. Set center from raw on the Joystick tab writes the resting value here and leaves the rest of the file in place.",
   axis_deadzone: "Fraction of half the reported range, from 0 up to but not including 1. Applied after the value is shifted so center reads as 0. A resting stick inside the deadzone is stopped. Default 0.08, or 0.10 for zoom.",
@@ -1177,6 +1178,10 @@ function renderForm() {
   const nameContains = textInput(joystick.name_contains, {id: "joy-name"});
   const path = joystickSelect(joystick.path);
   const repeat = numberInput(joystick.repeat_hz, {id: "joy-repeat"});
+  const fineSpeed = numberInput(
+    joystick.fine_speed == null ? 0.5 : joystick.fine_speed,
+    {id: "joy-fine-speed", step: "0.01"}
+  );
   const joyNote = document.createElement("p");
   joyNote.className = "note";
   joyNote.textContent = "The joystick list shows devices currently plugged into this Pi, "
@@ -1186,7 +1191,8 @@ function renderForm() {
     joyNote,
     field("name contains", nameContains, "joy_name"),
     field("joystick", path, "joy_path"),
-    field("repeat Hz", repeat, "joy_repeat")
+    field("repeat Hz", repeat, "joy_repeat"),
+    field("fine speed", fineSpeed, "joy_fine_speed")
   );
   const panelNote = document.createElement("p");
   panelNote.className = "note";
@@ -1239,7 +1245,7 @@ function renderForm() {
   axisNote.className = "note axis-note";
   axisNote.append(
     "Each of pan, tilt, and zoom has a coarse code and a fine code. "
-      + "Fine moves more slowly. The right stick button has no code of its own; "
+      + "Fine speed is the fine-speed multiplier times coarse. The right stick button has no code of its own; "
       + "it only toggles the stick between ABS_X/ABS_Y/ABS_Z (blue) and "
       + "ABS_RX/ABS_RY/ABS_RZ (red). Either set can be coarse or fine. ",
     helpButton("section_axes", "Axes")
@@ -1485,6 +1491,7 @@ function collectForm() {
     name_contains: document.getElementById("joy-name").value,
     path: document.getElementById("joy-path").value.trim() || null,
     repeat_hz: parseRequiredNumber(document.getElementById("joy-repeat").value, 10),
+    fine_speed: parseRequiredNumber(document.getElementById("joy-fine-speed").value, 0.5),
     pan: collectAxis(document.querySelector('[data-axis="pan"]')),
     tilt: collectAxis(document.querySelector('[data-axis="tilt"]')),
     zoom: collectAxis(document.querySelector('[data-axis="zoom"]'))
