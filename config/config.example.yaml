@@ -9,7 +9,7 @@
 # On the Pi:
 #   ptz-controller --dump-devices
 # Deflect one axis at a time. Put the coarse code in pan/tilt/zoom `code` and
-# the fine code in `fine_code`. Fine motion is slower than coarse.
+# the fine code in `fine_code`. Fine motion uses joystick.fine_speed (default 0.5).
 # Press one button at a time and put that code on a binding below.
 #
 # What the panel actually has (Logitech G Farm Simulator Side Panel page, and a
@@ -35,10 +35,13 @@ joystick:
   path: null
   # How often to resend pan/tilt/zoom while the stick is held, and a latched iris/focus.
   repeat_hz: 10
+  # Fine-axis speed as a decimal multiplier of coarse. 0.5 is half speed.
+  # Must be a positive number. A file that omits this still loads as 0.5.
+  fine_speed: 0.5
   pan:
     # Coarse axis. A file that only sets `code` still loads.
     code: null
-    # Fine axis. Same deflection as coarse moves the camera more slowly.
+    # Fine axis. Same deflection as coarse is scaled by joystick.fine_speed.
     fine_code: null
     invert: false
     # Raw evdev value that means stopped. null uses the midpoint of the

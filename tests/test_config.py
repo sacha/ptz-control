@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from ptz_controller.config import ConfigError, load_config
+from ptz_controller.config import FINE_SPEED, ConfigError, load_config
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "config" / "config.example.yaml"
 
@@ -16,6 +16,7 @@ def test_example_config_loads_with_axes_unset():
     assert config.joystick.tilt.fine_code is None
     assert config.joystick.zoom.fine_code is None
     assert config.joystick.pan.center is None
+    assert config.joystick.fine_speed == FINE_SPEED
     assert config.joystick.name_contains == "Side Panel"
     assert [camera.id for camera in config.cameras] == ["astra", "cam2"]
     assert config.cameras[0].protocol == "visca_ip"
@@ -438,6 +439,53 @@ joystick:
     assert config.joystick.pan.fine_code is None
     assert config.joystick.tilt.code == 1
     assert config.joystick.zoom.code == 2
+    assert config.joystick.fine_speed == FINE_SPEED
+
+
+def test_fine_speed_loads_a_decimal_multiplier(tmp_path):
+    path = tmp_path / "config.yaml"
+    path.write_text(
+        """
+joystick:
+  name_contains: panel
+  fine_speed: 0.25
+  pan: {code: 0, fine_code: 3, deadzone: 0, expo: 0}
+  tilt: {code: 1, fine_code: 4, deadzone: 0, expo: 0}
+  zoom: {code: 2, fine_code: 5, deadzone: 0, expo: 0}
+""",
+        encoding="utf-8",
+    )
+    assert load_config(path).joystick.fine_speed == 0.25
+    path.write_text(
+        """
+joystick:
+  name_contains: panel
+  fine_speed: 0.75
+  pan: {code: null, deadzone: 0, expo: 0}
+  tilt: {code: null, deadzone: 0, expo: 0}
+  zoom: {code: null, deadzone: 0, expo: 0}
+""",
+        encoding="utf-8",
+    )
+    assert load_config(path).joystick.fine_speed == 0.75
+
+
+def test_fine_speed_must_be_positive(tmp_path):
+    path = tmp_path / "config.yaml"
+    for value in ("0", "-0.5", "false", "fast"):
+        path.write_text(
+            f"""
+joystick:
+  name_contains: panel
+  fine_speed: {value}
+  pan: {{code: null, deadzone: 0, expo: 0}}
+  tilt: {{code: null, deadzone: 0, expo: 0}}
+  zoom: {{code: null, deadzone: 0, expo: 0}}
+""",
+            encoding="utf-8",
+        )
+        with pytest.raises(ConfigError, match="fine_speed"):
+            load_config(path)
 
 
 def test_button_code_accepts_decimal_string_and_evdev_name(tmp_path):

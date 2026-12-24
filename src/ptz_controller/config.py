@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 import re
 from dataclasses import dataclass, replace
@@ -32,7 +33,7 @@ class ConfigError(Exception):
     pass
 
 
-# Fine stick motion is half of coarse at the same deflection.
+# Default fine-stick multiplier. 0.5 is half of coarse at the same deflection.
 FINE_SPEED = 0.5
 
 
@@ -54,6 +55,7 @@ class JoystickConfig:
     pan: AxisConfig
     tilt: AxisConfig
     zoom: AxisConfig
+    fine_speed: float = FINE_SPEED
 
 
 @dataclass(frozen=True)
@@ -126,6 +128,7 @@ joystick:
   name_contains: unconfigured
   path: null
   repeat_hz: 10
+  fine_speed: 0.5
   pan: {code: null, invert: false, deadzone: 0.08, expo: 0.3}
   tilt: {code: null, invert: false, deadzone: 0.08, expo: 0.3}
   zoom: {code: null, invert: false, deadzone: 0.10, expo: 0.2}
@@ -303,6 +306,7 @@ def form_config_mapping(text: str) -> dict:
         axis.setdefault("code", loaded.code)
         axis.setdefault("fine_code", loaded.fine_code)
         joystick[name] = axis
+    joystick.setdefault("fine_speed", config.joystick.fine_speed)
     mapping["joystick"] = joystick
     web = dict(mapping.get("web") or {})
     web.setdefault("enabled", config.web.enabled)
@@ -345,7 +349,11 @@ def save_config_mapping(path: str | Path, data: object) -> AppConfig:
 
 def _joystick(raw: object) -> JoystickConfig:
     data = _mapping(raw, "joystick")
-    _reject_unknown(data, {"name_contains", "path", "repeat_hz", "pan", "tilt", "zoom"}, "joystick")
+    _reject_unknown(
+        data,
+        {"name_contains", "path", "repeat_hz", "fine_speed", "pan", "tilt", "zoom"},
+        "joystick",
+    )
     repeat = data.get("repeat_hz", 10)
     if isinstance(repeat, bool) or not isinstance(repeat, (int, float)) or repeat <= 0:
         raise ConfigError("joystick.repeat_hz must be a positive number")
@@ -356,9 +364,19 @@ def _joystick(raw: object) -> JoystickConfig:
         pan=_axis(data.get("pan"), "joystick.pan"),
         tilt=_axis(data.get("tilt"), "joystick.tilt"),
         zoom=_axis(data.get("zoom"), "joystick.zoom"),
+        fine_speed=_fine_speed(data.get("fine_speed", FINE_SPEED)),
     )
     _reject_duplicate_axis_codes(joystick)
     return joystick
+
+
+def _fine_speed(value: object) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ConfigError("joystick.fine_speed must be a positive number")
+    amount = float(value)
+    if not math.isfinite(amount) or amount <= 0:
+        raise ConfigError("joystick.fine_speed must be a positive number")
+    return amount
 
 
 def _reject_duplicate_axis_codes(joystick: JoystickConfig) -> None:
