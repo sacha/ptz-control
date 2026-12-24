@@ -533,7 +533,7 @@ function ensureSerialPort(mapping, port, baud) {
 function parseCode(text) {
   const trimmed = text.trim();
   if (!trimmed) return null;
-  if (/^-?\\d+$/.test(trimmed)) return Number(trimmed);
+  if (/^-?\d+$/.test(trimmed)) return Number(trimmed);
   return trimmed;
 }
 function parseOptionalNumber(text) {

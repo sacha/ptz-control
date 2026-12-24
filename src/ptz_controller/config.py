@@ -1031,6 +1031,9 @@ def _check_ptz_binding(
         raise ConfigError(f"{where} {target} does not take preset")
 
 
+_DECIMAL_CODE = re.compile(r"-?\d+")
+
+
 def _code(value: object, where: str, field: str = "code") -> int | None:
     if value is None:
         return None
@@ -1041,6 +1044,11 @@ def _code(value: object, where: str, field: str = "code") -> int | None:
             raise ConfigError(f"{where}.{field} must be >= 0")
         return value
     if isinstance(value, str):
+        if _DECIMAL_CODE.fullmatch(value):
+            number = int(value)
+            if number < 0:
+                raise ConfigError(f"{where}.{field} must be >= 0")
+            return number
         return _evdev_name(value, where, field)
     raise ConfigError(f"{where}.{field} must be an integer, an evdev name, or null")
 
