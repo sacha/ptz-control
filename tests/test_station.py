@@ -73,15 +73,27 @@ def test_hold_applies_the_stop_then_ignores_a_resting_owner():
     arbiter = Arbiter(0.4)
     assert arbiter.decide(_move("a", 1, "cam", active=True, pan=1.0), 0.0)
     assert arbiter.decide(_move("a", 2, "cam", active=False), 0.39)
-    assert not arbiter.decide(_move("a", 3, "cam", active=False), 0.41)
+    assert arbiter.decide(_move("a", 3, "cam", active=False), 0.41)
+    assert not arbiter.decide(_move("b", 1, "cam", active=False), 0.42)
     assert not arbiter.decide(_move("a", 2, "cam", active=True, pan=1.0), 1.0)
+
+
+def test_owner_stop_is_accepted_after_the_hold_expires():
+    arbiter = Arbiter(0.4)
+    assert arbiter.decide(_move("a", 1, "cam", active=True, pan=1.0), 0.0)
+    assert arbiter.decide(_move("a", 2, "cam", active=True, pan=-1.0), 0.05)
+    assert arbiter.decide(_move("a", 3, "cam", active=False), 0.5)
+    assert arbiter.snapshot(0.5)[0].owner == "a"
+    assert arbiter.snapshot(0.5)[0].hold_ms == 0
 
 
 def test_idle_packets_do_not_extend_the_hold():
     arbiter = Arbiter(0.4)
     assert arbiter.decide(_move("a", 1, "cam", active=True, pan=1.0), 0.0)
     assert arbiter.decide(_move("a", 2, "cam", active=False), 0.2)
-    assert not arbiter.decide(_move("a", 3, "cam", active=False), 0.41)
+    assert arbiter.decide(_move("a", 3, "cam", active=False), 0.41)
+    assert arbiter.snapshot(0.41)[0].hold_ms == 0
+    assert not arbiter.decide(_move("b", 1, "cam", active=False), 0.42)
 
 
 def test_remote_motion_is_written_to_the_serial_camera():
