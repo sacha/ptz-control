@@ -114,6 +114,7 @@ def test_archive_contains_installer_and_not_a_disk_image(tmp_path):
     assert "ptz-controller-app-v9.9.9/image/ptz-update" in names
     assert "ptz-controller-app-v9.9.9/src/ptz_controller/cli.py" in names
     assert "ptz-controller-app-v9.9.9/config/config.example.yaml" in names
+    assert "ptz-controller-app-v9.9.9/docs/Visca command list 0714.xlsx" in names
     assert not any(name.endswith(".img") or name.endswith(".img.xz") for name in names)
 
 

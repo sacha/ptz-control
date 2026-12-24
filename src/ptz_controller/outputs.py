@@ -106,6 +106,18 @@ class OutputHub:
     def menu(self, on: bool | None) -> None:
         self._call("menu", on)
 
+    def menu_confirm(self) -> None:
+        self._call("menu_confirm")
+
+    def menu_return(self) -> None:
+        self._call("menu_return")
+
+    def tracking_on(self) -> None:
+        self._call("tracking_on")
+
+    def tracking_off(self) -> None:
+        self._call("tracking_off")
+
     def home(self) -> None:
         self._call("home")
 

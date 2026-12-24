@@ -20,11 +20,12 @@ STAGE="$(mktemp -d)"
 cleanup() { rm -rf "$STAGE"; }
 trap cleanup EXIT
 
-mkdir -p "$STAGE/$NAME/src" "$STAGE/$NAME/config" "$STAGE/$NAME/image" "$DIST"
+mkdir -p "$STAGE/$NAME/src" "$STAGE/$NAME/config" "$STAGE/$NAME/image" "$STAGE/$NAME/docs" "$DIST"
 cp -a "$ROOT/src/ptz_controller" "$STAGE/$NAME/src/"
 cp "$ROOT/pyproject.toml" "$STAGE/$NAME/pyproject.toml"
 cp "$ROOT/README.md" "$STAGE/$NAME/README.md"
 cp "$ROOT/config/config.example.yaml" "$STAGE/$NAME/config/config.example.yaml"
+cp "$ROOT/docs/Visca command list 0714.xlsx" "$STAGE/$NAME/docs/"
 cp "$ROOT/image/ptz-controller.service" "$STAGE/$NAME/image/"
 cp "$ROOT/image/ptz-firstboot.service" "$STAGE/$NAME/image/"
 cp "$ROOT/image/ptz-install-boot-config" "$STAGE/$NAME/image/"

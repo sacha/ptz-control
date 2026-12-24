@@ -118,7 +118,7 @@ def test_unknown_macro_action_is_rejected(tmp_path):
 macros:
   - name: scene
     steps:
-      - {camera: cam1, action: ptz:tracking_on}
+      - {camera: cam1, action: ptz:not_a_real_action}
 buttons: []
 """,
     )

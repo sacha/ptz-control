@@ -310,5 +310,17 @@ class PelcoP:
         logger.debug("pelco-p menu via preset %s requested_on=%s", MENU_PRESET, on)
         self.preset_recall(MENU_PRESET)
 
+    def menu_confirm(self) -> None:
+        self._unsupported("menu confirm")
+
+    def menu_return(self) -> None:
+        self._unsupported("menu return")
+
+    def tracking_on(self) -> None:
+        self._unsupported("tracking on")
+
+    def tracking_off(self) -> None:
+        self._unsupported("tracking off")
+
     def home(self) -> None:
         self._extended(GO_TO_PRESET, GO_TO_ZERO_PAN)

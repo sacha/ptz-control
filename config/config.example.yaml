@@ -75,16 +75,19 @@ joystick:
 # Baud is set once per serial port. Older files that still put baud on each
 # camera continue to load.
 #
-# Hollyland Astra P1 is visca_ip on Sony's UDP port 52381. The Astra quick
-# guide does not publish a VISCA, Pelco-D, Pelco-P, or HTTP command for auto-tracking
-# on/off, so this file has no tracking action. 192.0.2.40 is documentation
-# (TEST-NET-1), not a camera on your LAN.
+# Hollyland Astra P1 is visca_ip on Sony's UDP port 52381. Set manufacturer
+# hollyland and model astra_p1 so the controller sends the Hollyland VISCA
+# list in docs/Visca command list 0714.xlsx. manufacturer and model unset
+# means Generic, which keeps the VISCA commands older files already used.
+# 192.0.2.40 is documentation (TEST-NET-1), not a camera on your LAN.
 serial:
   - port: /dev/ttyUSB0
     baud: 2400
 
 cameras:
   - id: astra
+    manufacturer: hollyland
+    model: astra_p1
     protocol: visca_ip
     host: 192.0.2.40
     port: 52381
@@ -92,6 +95,8 @@ cameras:
     tilt_speed_max: 20
     zoom_speed_max: 7
   - id: cam2
+    manufacturer: generic
+    model: generic
     protocol: pelco_d
     address: 2
     port: /dev/ttyUSB0
@@ -236,6 +241,14 @@ buttons:
     code: null
     edge: press
     action: ptz:home
+  - name: tracking-on
+    code: null
+    edge: press
+    action: ptz:tracking_on
+  - name: tracking-off
+    code: null
+    edge: press
+    action: ptz:tracking_off
   - name: companion-example
     code: null
     edge: press

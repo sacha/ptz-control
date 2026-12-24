@@ -94,7 +94,7 @@ See `config/config.example.yaml` for the file the image installs. Top-level keys
 | `joystick.repeat_hz` | Repeat rate for held stick motion and held iris/focus. |
 | `joystick.pan` / `tilt` / `zoom` | `code` (coarse), `fine_code`, `invert`, `center`, `deadzone`, `expo`. `code: null` disables the coarse axis. `fine_code: null` disables the fine axis. Fine motion is half of coarse. `center: null` uses the kernel midpoint. A config that only sets `code` still loads. |
 | `serial[]` | USB serial `port` and `baud`. Baud is set once per port. Cameras that share the port use that rate. |
-| `cameras[]` | `id`, `protocol` (`pelco_d`, `pelco_p`, `visca_serial`, `visca_ip`), and either `address` plus serial `port` or VISCA-IP `host` and `port`. Optional speed limits and, for Pelco-D and Pelco-P, `focus_speed`. Pelco-D addresses are 1..255. Pelco-P addresses are 1..32. Older files may still set `baud` on each serial camera; that still loads if every camera on the port agrees. |
+| `cameras[]` | `id`, `protocol` (`pelco_d`, `pelco_p`, `visca_serial`, `visca_ip`), and either `address` plus serial `port` or VISCA-IP `host` and `port`. Optional `manufacturer` and `model` choose the VISCA command list: `generic` / `generic` keeps the commands this controller already sent; `hollyland` / `astra_p1` uses `docs/Visca command list 0714.xlsx`. Unset manufacturer and model are treated as Generic. Optional speed limits and, for Pelco-D and Pelco-P, `focus_speed`. Pelco-D addresses are 1..255. Pelco-P addresses are 1..32. Older files may still set `baud` on each serial camera; that still loads if every camera on the port agrees. |
 | `default_camera` | Camera selected at startup. Defaults to the first id. |
 | `station.id` | This Pi's name, 1..32 of `A-Z a-z 0-9 . _ -`. |
 | `station.serial_owner` | Id of the Pi that has the USB RS-485 adapter. |
@@ -124,8 +124,10 @@ PTZ actions:
 | `iris_open`, `iris_close`, `focus_far`, `focus_near` | `edge: hold`, or `edge: press` with `pulse_ms`. Stop is sent on release or when the pulse ends. |
 | `pan_up`, `pan_down`, `tilt_up`, `tilt_down`, `zoom_up`, `zoom_down` | One-shot. Require `step` in `(0, 1]`. A press drives that axis at `step` with the existing movement commands, then stops. Optional `pulse_ms` is the drive length; the default is 100. Pan up is right, tilt up is up, zoom up is tele. `edge: hold` is rejected. |
 | `iris_auto` | Pelco-D and Pelco-P auto iris, VISCA full auto exposure. |
-| `focus_auto`, `focus_manual`, `focus_one_push` | VISCA. Pelco-D and Pelco-P have no standard opcode for these; they are not sent. |
-| `menu_toggle`, `menu_on`, `menu_off` | VISCA menu on/off. Pelco-D and Pelco-P recall preset 95 (Spectra SET 95), which does not take on/off. |
+| `focus_auto`, `focus_manual`, `focus_one_push` | VISCA. Pelco-D and Pelco-P have no standard opcode for these; they are not sent. Generic one-push is `01 04 18 01`. Astra P1 one-click focusing is `01 04 38 04`. |
+| `menu_toggle`, `menu_on`, `menu_off` | VISCA menu on/off. Generic toggle flips a local on/off state. Astra P1 toggle is `01 06 06 10`. Pelco-D and Pelco-P recall preset 95 (Spectra SET 95), which does not take on/off. |
+| `menu_confirm`, `menu_return` | Astra P1 menu Confirm `01 06 06 05` and Return `01 06 06 04`. Generic VISCA, Pelco-D, and Pelco-P do not send these. |
+| `tracking_on`, `tracking_off` | Astra P1 humanoid tracking `0A 11 54 02` on and `0A 11 54 03` off, from the Hollyland spreadsheet (remote F3/F4). Generic VISCA, Pelco-D, and Pelco-P do not send these. |
 | `home` | VISCA pan/tilt home. Pelco-D and Pelco-P "go to zero pan" (extended command data `0x22`), which zeros pan only. |
 | `select_camera` | Requires `camera: <id>`. Changes which camera this station sends to. It does not take the other station's camera by itself. |
 
@@ -195,12 +197,22 @@ The page has no password. The service user `ptz` can write the file because the 
 
 The primary camera is the Hollyland Astra P1, configured as `visca_ip` on Sony VISCA-over-IP UDP port 52381. That is the protocol Hollyland's joystick guide calls Sony VISCA. The Astra also speaks VISCA and Pelco-D/P on the serial port; use `visca_serial`, `pelco_d`, or `pelco_p` with the address the camera is set to, and set that port's baud to match the camera.
 
-Auto-tracking can be turned on and off from the camera's IR remote (F3 on, F4 off), from the on-screen menu, and from the camera's own web page. The optional Hollyland joystick uses its F1/F2 keys for tracking. Hollyland's FAQ says that while auto-tracking is on, manual pan and tilt are ignored until tracking is turned off.
+Set `manufacturer: hollyland` and `model: astra_p1` so VISCA cameras send the Hollyland list. The spreadsheet Hollyland sent is in the repository as `docs/Visca command list 0714.xlsx`. Commands the controller sends to an Astra P1 come from that file. A command that is not in the spreadsheet is not sent. Inquiry rows are not polled.
 
-No VISCA, Pelco-D, Pelco-P, or HTTP command for that toggle is published in the Astra P1 Quick Guide, the HL0152 manual, the HL P1 joystick quick guide, or the Astra P1 FAQ. This controller does not send a guessed opcode, and there is no tracking button action. Turn tracking on and off on the camera.
+Astra P1 commands this controller sends that Generic VISCA does not:
+
+- One-click focusing `81 01 04 38 04 FF` (Generic one-push is `81 01 04 18 01 FF`, which is not in the Astra list)
+- Menu ON/Off `81 01 06 06 10 FF`, Confirm `81 01 06 06 05 FF`, Return `81 01 06 06 04 FF`
+- Humanoid tracking on `81 0A 11 54 02 FF` and off `81 0A 11 54 03 FF` (spreadsheet notes remote F3/F4)
+- Preset memory bytes 0..254 (Generic VISCA stays 0..127)
+
+Shared pan/tilt, zoom, focus drive, iris, white balance, AE auto, home, and menu on/off bytes match Generic. Bind `ptz:tracking_on` and `ptz:tracking_off` to drive tracking. Hollyland's FAQ says that while auto-tracking is on, manual pan and tilt are ignored until tracking is turned off.
+
+A camera with manufacturer and model unset is Generic, so older config files keep working.
 
 Sources:
 
+- `docs/Visca command list 0714.xlsx`
 - https://download.hollyland.com/User_manual/Astra%20P1/%5BEnglish%5D%20Astra%20P1%20-%20Quick%20Guide.pdf
 - https://www.prolight.co.uk/files/9003f2be-ca22-4708-b66c-e29e4a1bb4c1/HL0152_Manual.pdf
 - https://download.hollyland.com/User_manual/Astra%20P1/HL%20P1%20PTZ%20Camera%20Joystick%20Controller_QuickGuide_EN.pdf
@@ -288,17 +300,22 @@ Packets are `8x ... FF`. Camera 1 is `0x81`. Address 1..7. Default 9600 8N1.
 | Zoom variable / stop | `01 04 07 2p` tele, `3p` wide, `00` stop, `p` = 0..7 |
 | Focus far / near / stop | `01 04 08 02 / 03 / 00 FF` |
 | Focus auto / manual | `01 04 38 02 / 03 FF` |
-| Focus one-push | `01 04 18 01 FF` |
+| Focus one-push (Generic) | `01 04 18 01 FF` |
+| Focus one-click (Astra P1) | `01 04 38 04 FF` |
 | Iris open / close / stop | `01 04 0B 02 / 03 / 00 FF` |
 | WB auto / one-push mode | `01 04 35 00 / 03 FF` |
 | WB one-push trigger | `01 04 10 05 FF` |
 | Memory reset / set / recall | `01 04 3F 00 / 01 / 02 pp FF` |
 | Menu on / off | `01 06 06 02 / 03 FF` |
+| Menu toggle / confirm / return (Astra P1) | `01 06 06 10 / 05 / 04 FF` |
+| Tracking on / off (Astra P1) | `0A 11 54 02 / 03 FF` |
 | AE auto (iris auto action) | `01 04 39 00 FF` |
 
 Pan direction `pp` is `01` left, `02` right, `03` stop. Tilt direction `tt` is `01` up, `02` down, `03` stop. Default speed caps are Sony's `0x18` pan and `0x14` tilt. One-push white balance sends the mode packet and then the trigger. Inquiries are not polled. The IP encoder accepts inquiry payload type `0x0110` for a later caller.
 
-ILME-FR7 stores preset N as byte N-1 (0..63). Classic VISCA often uses `0p` with p = 0..15 and treats 1 as the first user preset. The binding's `preset` is the byte that goes on the wire. Set it to what your camera expects.
+The payload after the address byte is chosen by the camera's manufacturer and model. Generic is the table above. Astra P1 uses the Hollyland spreadsheet.
+
+ILME-FR7 stores preset N as byte N-1 (0..63). Classic VISCA often uses `0p` with p = 0..15 and treats 1 as the first user preset. The binding's `preset` is the byte that goes on the wire. Generic VISCA accepts 0..127. Astra P1 accepts 0..254. Set it to what your camera expects.
 
 ### VISCA over IP
 
@@ -459,7 +476,7 @@ The image is 64-bit Lite: Pi 3, 4, 5, and Zero 2 W. It is not a 32-bit image.
 - The FTDI adapter's `by-id` path, which Pi it is plugged into (`station.serial_owner` and `serial_host`), and the baud and address each camera is actually set to.
 - Whether a given camera honors Pelco-D or Pelco-P zoom speed `0x25`, VISCA speed caps, and FR7's preset numbering.
 - Companion reachability from the Pi (HTTP API enabled, page/row/column).
-- A documented Astra P1 command for auto-tracking. The public manuals do not include one, so tracking on/off is still a camera-local control (IR F3/F4, OSD, or the camera's web page). Confirm on the real camera that manual pan and tilt are ignored while tracking is on.
+- Confirm on a real Astra P1 that the Hollyland spreadsheet commands, including tracking on/off, behave as the camera expects, and that manual pan and tilt are ignored while tracking is on.
 - The image build itself. The workflow is in the repo and was not executed in this environment.
 - A real `ptz-update` on a Pi against a published release. The updater's checksum, config, and rollback paths are covered by unit tests.
 
@@ -469,7 +486,7 @@ The image is 64-bit Lite: Pi 3, 4, 5, and Zero 2 W. It is not a 32-bit image.
 pytest
 ```
 
-Unit tests cover Pelco-D frame bytes (including the manual's worked example), Pelco-P frame bytes (including the published pan-left vector), VISCA serial frames, VISCA-over-IP header layout and sequence numbers, button dispatch with fake outputs and a fake HTTP opener, pan/tilt/zoom step buttons on every protocol, the speed mapper's stop-on-center behavior, center calibration, station packet bytes, last-active arbitration and the hold that keeps a resting stick from cancelling a moving one, a remote packet becoming a Pelco-D frame on the serial owner, two Pelco-D addresses sharing one serial open, the debug page saving YAML and form config, the local stylesheet and script, reordered and deleted button bindings, button macros that send different actions to serial and VISCA-over-IP cameras, coarse and fine axis codes, config-form field and section tooltips, joystick detection, Farm Sim control labels, and named code dropdowns for that panel, joystick and serial debug views, `--dump-devices` printing axes when evdev returns AbsInfo tuples, a missing or wrong joystick path leaving the web UI up, Pelco-D, Pelco-P, and VISCA byte decoding, and `ptz-update` keeping the config, rejecting a bad checksum, and restoring the previous application when the new one fails. No hardware is required.
+Unit tests cover Pelco-D frame bytes (including the manual's worked example), Pelco-P frame bytes (including the published pan-left vector), VISCA serial frames, Generic versus Hollyland Astra P1 command lists, unset manufacturer and model loading as Generic, VISCA-over-IP header layout and sequence numbers, button dispatch with fake outputs and a fake HTTP opener, pan/tilt/zoom step buttons on every protocol, the speed mapper's stop-on-center behavior, center calibration, station packet bytes, last-active arbitration and the hold that keeps a resting stick from cancelling a moving one, a remote packet becoming a Pelco-D frame on the serial owner, two Pelco-D addresses sharing one serial open, the debug page saving YAML and form config, the local stylesheet and script, reordered and deleted button bindings, button macros that send different actions to serial and VISCA-over-IP cameras, coarse and fine axis codes, config-form field and section tooltips, joystick detection, Farm Sim control labels, and named code dropdowns for that panel, joystick and serial debug views, `--dump-devices` printing axes when evdev returns AbsInfo tuples, a missing or wrong joystick path leaving the web UI up, Pelco-D, Pelco-P, and VISCA byte decoding, and `ptz-update` keeping the config, rejecting a bad checksum, and restoring the previous application when the new one fails. No hardware is required.
 
 ## License
 

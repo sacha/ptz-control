@@ -54,7 +54,7 @@ def test_bad_frames_are_rejected():
     with pytest.raises(ValueError):
         decode(bytes.fromhex(MOTION) + b"\x00")
     with pytest.raises(ValueError):
-        encode_action(ActionPacket("a", 1, "cam", "tracking_on", 0))
+        encode_action(ActionPacket("a", 1, "cam", "not_a_real_action", 0))
 
 
 def test_last_active_station_wins_and_a_resting_stick_does_not_cancel():
