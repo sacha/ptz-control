@@ -12,6 +12,7 @@ from ptz_controller.protocols.pelco_d import PelcoD
 from ptz_controller.protocols.pelco_p import PelcoP
 from ptz_controller.protocols.visca import ViscaSerial
 from ptz_controller.protocols.visca_ip import ViscaIP
+from ptz_controller.protocols.visca_profiles import visca_profile
 from ptz_controller.serial_monitor import SerialMonitor
 from ptz_controller.serial_port import SerialPool
 
@@ -152,6 +153,7 @@ def build_cameras(
                 pan_speed_max=camera.pan_speed_max,
                 tilt_speed_max=camera.tilt_speed_max,
                 zoom_speed_max=camera.zoom_speed_max,
+                profile=visca_profile(camera.manufacturer, camera.model),
             )
         elif camera.protocol == "visca_ip":
             device = ViscaIP(
@@ -160,6 +162,7 @@ def build_cameras(
                 pan_speed_max=camera.pan_speed_max,
                 tilt_speed_max=camera.tilt_speed_max,
                 zoom_speed_max=camera.zoom_speed_max,
+                profile=visca_profile(camera.manufacturer, camera.model),
             )
         else:
             raise ValueError(f"unknown protocol {camera.protocol}")
@@ -193,6 +196,14 @@ def _dispatch_action(device: CameraControl, action: str, arg: int) -> None:
         device.menu(False)
     elif action == "menu_toggle":
         device.menu(None)
+    elif action == "menu_confirm":
+        device.menu_confirm()
+    elif action == "menu_return":
+        device.menu_return()
+    elif action == "tracking_on":
+        device.tracking_on()
+    elif action == "tracking_off":
+        device.tracking_off()
     elif action == "home":
         device.home()
     else:

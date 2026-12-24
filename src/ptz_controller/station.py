@@ -188,6 +188,18 @@ class StickOutput:
         else:
             self._action("menu_toggle", 0)
 
+    def menu_confirm(self) -> None:
+        self._action("menu_confirm", 0)
+
+    def menu_return(self) -> None:
+        self._action("menu_return", 0)
+
+    def tracking_on(self) -> None:
+        self._action("tracking_on", 0)
+
+    def tracking_off(self) -> None:
+        self._action("tracking_off", 0)
+
     def home(self) -> None:
         self._action("home", 0)
 

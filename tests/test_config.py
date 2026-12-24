@@ -20,7 +20,11 @@ def test_example_config_loads_with_axes_unset():
     assert [camera.id for camera in config.cameras] == ["astra", "cam2"]
     assert config.cameras[0].protocol == "visca_ip"
     assert config.cameras[0].ip_port == 52381
+    assert config.cameras[0].manufacturer == "hollyland"
+    assert config.cameras[0].model == "astra_p1"
     assert config.cameras[1].protocol == "pelco_d"
+    assert config.cameras[1].manufacturer == "generic"
+    assert config.cameras[1].model == "generic"
     assert config.cameras[1].baud == 2400
     assert config.serial_ports[0].port == "/dev/ttyUSB0"
     assert config.serial_ports[0].baud == 2400
@@ -193,7 +197,7 @@ buttons:
     assert config.buttons[1].preset == 1
 
 
-def test_tracking_is_not_a_known_action(tmp_path):
+def test_tracking_actions_load(tmp_path):
     path = tmp_path / "config.yaml"
     path.write_text(
         """
@@ -203,7 +207,29 @@ joystick:
   tilt: {code: null, deadzone: 0, expo: 0}
   zoom: {code: null, deadzone: 0, expo: 0}
 buttons:
-  - {name: track, code: null, edge: press, action: ptz:tracking_on}
+  - {name: track-on, code: null, edge: press, action: ptz:tracking_on}
+  - {name: track-off, code: null, edge: press, action: ptz:tracking_off}
+""",
+        encoding="utf-8",
+    )
+    config = load_config(path)
+    assert [binding.action for binding in config.buttons] == [
+        "ptz:tracking_on",
+        "ptz:tracking_off",
+    ]
+
+
+def test_unknown_ptz_action_is_rejected(tmp_path):
+    path = tmp_path / "config.yaml"
+    path.write_text(
+        """
+joystick:
+  name_contains: panel
+  pan: {code: null, deadzone: 0, expo: 0}
+  tilt: {code: null, deadzone: 0, expo: 0}
+  zoom: {code: null, deadzone: 0, expo: 0}
+buttons:
+  - {name: nope, code: null, edge: press, action: ptz:not_a_real_action}
 """,
         encoding="utf-8",
     )

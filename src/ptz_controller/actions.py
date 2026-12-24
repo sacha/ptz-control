@@ -39,6 +39,10 @@ DISCRETE_PTZ = {
     "menu_on",
     "menu_off",
     "menu_toggle",
+    "menu_confirm",
+    "menu_return",
+    "tracking_on",
+    "tracking_off",
     "home",
 }
 
@@ -52,18 +56,10 @@ MODIFIER_PTZ = {"preset_save"}
 # the converted store is what is forwarded.
 REMOTE_ACTIONS = frozenset(DISCRETE_PTZ)
 
-# Hollyland Astra P1 auto-tracking is intentionally not a button action.
-# The Astra P1 Quick Guide (English PDF and HL0152) maps IR remote F3 to
-# tracking on and F4 to tracking off, and describes the OSD and the camera's
-# own web page. The HL P1 joystick guide uses that controller's F1/F2 keys.
-# Hollyland's Astra P1 FAQ says tracking disables manual pan/tilt. None of
-# those documents publish a VISCA, Pelco-D, Pelco-P, or HTTP command for the
-# toggle. Other vendors' tracking opcodes are not Astra commands and are not
-# sent. Sources:
-# https://download.hollyland.com/User_manual/Astra%20P1/%5BEnglish%5D%20Astra%20P1%20-%20Quick%20Guide.pdf
-# https://www.prolight.co.uk/files/9003f2be-ca22-4708-b66c-e29e4a1bb4c1/HL0152_Manual.pdf
-# https://download.hollyland.com/User_manual/Astra%20P1/HL%20P1%20PTZ%20Camera%20Joystick%20Controller_QuickGuide_EN.pdf
-# https://www.hollyland.com/support/faq/astra-p1/general-13
+# Hollyland Astra P1 tracking on/off comes from Control-2 of
+# docs/Visca command list 0714.xlsx: 81 0A 11 54 02/03 FF. The spreadsheet
+# notes those as remote F3 and F4. Generic VISCA, Pelco-D, and Pelco-P have
+# no tracking opcode in their command lists, so those cameras do not send it.
 
 
 @dataclass(frozen=True)
@@ -317,6 +313,14 @@ class Dispatcher:
             hub.menu(False)
         elif name == "menu_toggle":
             hub.menu(None)
+        elif name == "menu_confirm":
+            hub.menu_confirm()
+        elif name == "menu_return":
+            hub.menu_return()
+        elif name == "tracking_on":
+            hub.tracking_on()
+        elif name == "tracking_off":
+            hub.tracking_off()
         elif name == "home":
             hub.home()
         elif name == "select_camera":
@@ -392,6 +396,14 @@ class Dispatcher:
             hub.action_on_camera(camera, "menu_off", 0)
         elif name == "menu_toggle":
             hub.action_on_camera(camera, "menu_toggle", 0)
+        elif name == "menu_confirm":
+            hub.action_on_camera(camera, "menu_confirm", 0)
+        elif name == "menu_return":
+            hub.action_on_camera(camera, "menu_return", 0)
+        elif name == "tracking_on":
+            hub.action_on_camera(camera, "tracking_on", 0)
+        elif name == "tracking_off":
+            hub.action_on_camera(camera, "tracking_off", 0)
         elif name == "home":
             hub.action_on_camera(camera, "home", 0)
         else:

@@ -22,6 +22,7 @@ from ptz_controller.config import (
 )
 from ptz_controller.joystick import configured_joystick_is_panel, joystick_choices
 from ptz_controller.panel_controls import panel_code_labels, panel_gui_payload
+from ptz_controller.protocols.visca_profiles import manufacturer_choices
 from ptz_controller.runtime import LiveState
 from ptz_controller.serial_port import serial_port_choices
 
@@ -181,6 +182,7 @@ def page_html() -> str:
         "endpoints": list(ENDPOINTS),
         "serial_limits": list(SERIAL_LIMITS),
         "panel": panel_gui_payload(),
+        "camera_manufacturers": manufacturer_choices(),
     }
     return PAGE.replace("__META__", json.dumps(meta))
 

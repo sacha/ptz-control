@@ -1,14 +1,13 @@
-"""Sony VISCA payloads for serial and, via visca_ip, UDP.
+"""VISCA payloads for serial and, via visca_ip, UDP.
 
-Command bytes follow the classic VISCA command list used by Sony BRC/SRG/EVI
-cameras and restated in the ILME-FR7 VISCA command list:
+Generic cameras use the classic Sony VISCA command list. Hollyland Astra P1
+cameras use `docs/Visca command list 0714.xlsx`. Shared drive commands:
 
   pan/tilt drive   8x 01 06 01 VV WW 0p 0t FF
   pan/tilt home    8x 01 06 04 FF
   zoom             8x 01 04 07 2p/3p/00 FF   (p = 0..7 variable, 00 stop)
   focus drive      8x 01 04 08 02/03/00 FF
   focus mode       8x 01 04 38 02 auto / 03 manual
-  focus one-push   8x 01 04 18 01 FF
   iris             8x 01 04 0B 02 open / 03 close / 00 stop
   white balance    8x 01 04 35 00 auto / 03 one-push mode
   one-push trigger 8x 01 04 10 05 FF
@@ -16,12 +15,16 @@ cameras and restated in the ILME-FR7 VISCA command list:
   menu             8x 01 06 06 02 on / 03 off
   AE auto          8x 01 04 39 00 FF
 
+Generic focus one-push is 8x 01 04 18 01 FF. Astra P1 one-click focusing is
+8x 01 04 38 04 FF. Astra P1 also has menu toggle/confirm/return and humanoid
+tracking on/off. A command missing from the selected list is not sent.
+
 Pan direction: 01 left, 02 right, 03 stop.
 Tilt direction: 01 up, 02 down, 03 stop.
 Sony's published pan speed is 0x01..0x18 and tilt speed 0x01..0x14.
 The address nibble is 1..7, so camera 1 is 0x81. Preset pp is sent as given
-(0..127). ILME-FR7 stores preset N as byte N-1; set the binding's preset to
-the byte the camera expects.
+(Generic 0..127, Astra P1 0..254). ILME-FR7 stores preset N as byte N-1; set
+the binding's preset to the byte the camera expects.
 """
 
 from __future__ import annotations
@@ -30,6 +33,7 @@ import logging
 from collections.abc import Callable
 
 from ptz_controller.protocols.base import Motion
+from ptz_controller.protocols.visca_profiles import GENERIC, ViscaProfile
 from ptz_controller.serial_port import SerialPool
 
 logger = logging.getLogger(__name__)
@@ -68,31 +72,30 @@ def zoom(address: int, value: float, speed_max: int) -> bytes:
     return _terminated(address, bytes((0x01, 0x04, 0x07, byte)))
 
 
-def focus_drive(address: int, direction: int) -> bytes:
-    # 02 far, 03 near, 00 stop. Standard speed; the panel has no focus axis.
+def focus_drive(address: int, direction: int, profile: ViscaProfile = GENERIC) -> bytes:
+    # Standard speed; the panel has no focus axis.
     if direction > 0:
-        byte = 0x02
+        body = profile.focus_far
     elif direction < 0:
-        byte = 0x03
+        body = profile.focus_near
     else:
-        byte = 0x00
-    return _terminated(address, bytes((0x01, 0x04, 0x08, byte)))
+        body = profile.focus_stop
+    return _terminated(address, body)
 
 
-def iris_drive(address: int, direction: int) -> bytes:
-    # 02 open, 03 close, 00 stop.
+def iris_drive(address: int, direction: int, profile: ViscaProfile = GENERIC) -> bytes:
     if direction > 0:
-        byte = 0x02
+        body = profile.iris_open
     elif direction < 0:
-        byte = 0x03
+        body = profile.iris_close
     else:
-        byte = 0x00
-    return _terminated(address, bytes((0x01, 0x04, 0x0B, byte)))
+        body = profile.iris_stop
+    return _terminated(address, body)
 
 
-def memory(address: int, opcode: int, preset: int) -> bytes:
-    if not 0 <= preset <= 127:
-        raise ValueError(f"VISCA preset must be 0..127, got {preset}")
+def memory(address: int, opcode: int, preset: int, preset_max: int = 127) -> bytes:
+    if not 0 <= preset <= preset_max:
+        raise ValueError(f"VISCA preset must be 0..{preset_max}, got {preset}")
     return _terminated(address, bytes((0x01, 0x04, 0x3F, opcode, preset)))
 
 
@@ -114,6 +117,7 @@ class ViscaSession:
         pan_speed_max: int = 0x18,
         tilt_speed_max: int = 0x14,
         zoom_speed_max: int = 7,
+        profile: ViscaProfile = GENERIC,
     ) -> None:
         if not 1 <= pan_speed_max <= 127:
             raise ValueError("VISCA pan speed max must be 1..127")
@@ -125,6 +129,7 @@ class ViscaSession:
         self.pan_speed_max = pan_speed_max
         self.tilt_speed_max = tilt_speed_max
         self.zoom_speed_max = zoom_speed_max
+        self.profile = profile
         self._axes = False
         self._zoom = False
         self._focus = 0
@@ -153,27 +158,30 @@ class ViscaSession:
             commands.append(zoom(self.address, motion.zoom, self.zoom_speed_max))
             self._zoom = True
         elif self._zoom or stop_axes:
-            commands.append(zoom(self.address, 0.0, self.zoom_speed_max))
+            commands.append(_terminated(self.address, self.profile.zoom_stop))
             self._zoom = False
 
         if motion.focus != 0:
-            commands.append(focus_drive(self.address, motion.focus))
+            commands.append(focus_drive(self.address, motion.focus, self.profile))
         elif self._focus != 0:
-            commands.append(focus_drive(self.address, 0))
+            commands.append(focus_drive(self.address, 0, self.profile))
         self._focus = motion.focus
 
         if motion.iris != 0:
-            commands.append(iris_drive(self.address, motion.iris))
+            commands.append(iris_drive(self.address, motion.iris, self.profile))
         elif self._iris != 0:
-            commands.append(iris_drive(self.address, 0))
+            commands.append(iris_drive(self.address, 0, self.profile))
         self._iris = motion.iris
         return commands
 
     def menu_packet(self, on: bool | None) -> bytes:
         if on is None:
+            if self.profile.menu_toggle is not None:
+                return _terminated(self.address, self.profile.menu_toggle)
             on = not self._menu_on
         self._menu_on = on
-        return _terminated(self.address, bytes((0x01, 0x06, 0x06, 0x02 if on else 0x03)))
+        body = self.profile.menu_on if on else self.profile.menu_off
+        return _terminated(self.address, body)
 
 
 class ViscaSerial:
@@ -190,6 +198,7 @@ class ViscaSerial:
         pan_speed_max: int = 0x18,
         tilt_speed_max: int = 0x14,
         zoom_speed_max: int = 7,
+        profile: ViscaProfile = GENERIC,
     ) -> None:
         self.port = port
         self.baud = baud
@@ -197,11 +206,13 @@ class ViscaSerial:
         self._pool = pool
         self._held = False
         self._serial = None
+        self._warned: set[str] = set()
         self._session = ViscaSession(
             address,
             pan_speed_max=pan_speed_max,
             tilt_speed_max=tilt_speed_max,
             zoom_speed_max=zoom_speed_max,
+            profile=profile,
         )
 
     @property
@@ -272,37 +283,68 @@ class ViscaSerial:
             self._emit(payload)
 
     def preset_store(self, preset: int) -> None:
-        self._emit(memory(self._session.address, 0x01, preset))
+        profile = self._session.profile
+        self._emit(memory(self._session.address, profile.memory_set, preset, profile.preset_max))
 
     def preset_recall(self, preset: int) -> None:
-        self._emit(memory(self._session.address, 0x02, preset))
+        profile = self._session.profile
+        self._emit(
+            memory(self._session.address, profile.memory_recall, preset, profile.preset_max)
+        )
 
     def preset_clear(self, preset: int) -> None:
-        self._emit(memory(self._session.address, 0x00, preset))
+        profile = self._session.profile
+        self._emit(memory(self._session.address, profile.memory_reset, preset, profile.preset_max))
 
     def white_balance_auto(self) -> None:
-        self._emit(_terminated(self._session.address, bytes((0x01, 0x04, 0x35, 0x00))))
+        self._emit(_terminated(self._session.address, self._session.profile.wb_auto))
 
     def white_balance_one_push(self) -> None:
         address = self._session.address
-        self._emit(_terminated(address, bytes((0x01, 0x04, 0x35, 0x03))))
-        self._emit(_terminated(address, bytes((0x01, 0x04, 0x10, 0x05))))
+        profile = self._session.profile
+        self._emit(_terminated(address, profile.wb_one_push_mode))
+        self._emit(_terminated(address, profile.wb_one_push_trigger))
 
     def focus_auto(self) -> None:
-        self._emit(_terminated(self._session.address, bytes((0x01, 0x04, 0x38, 0x02))))
+        self._emit(_terminated(self._session.address, self._session.profile.focus_auto))
 
     def focus_manual(self) -> None:
-        self._emit(_terminated(self._session.address, bytes((0x01, 0x04, 0x38, 0x03))))
+        self._emit(_terminated(self._session.address, self._session.profile.focus_manual))
 
     def focus_one_push(self) -> None:
-        self._emit(_terminated(self._session.address, bytes((0x01, 0x04, 0x18, 0x01))))
+        self._emit(_terminated(self._session.address, self._session.profile.focus_one_push))
 
     def iris_auto(self) -> None:
         # CAM_AE Auto. This is full auto exposure, which is what an RM-IP AE button selects.
-        self._emit(_terminated(self._session.address, bytes((0x01, 0x04, 0x39, 0x00))))
+        self._emit(_terminated(self._session.address, self._session.profile.ae_auto))
 
     def menu(self, on: bool | None) -> None:
         self._emit(self._session.menu_packet(on))
 
+    def menu_confirm(self) -> None:
+        self._emit_optional(self._session.profile.menu_confirm, "menu confirm")
+
+    def menu_return(self) -> None:
+        self._emit_optional(self._session.profile.menu_return, "menu return")
+
+    def tracking_on(self) -> None:
+        self._emit_optional(self._session.profile.tracking_on, "tracking on")
+
+    def tracking_off(self) -> None:
+        self._emit_optional(self._session.profile.tracking_off, "tracking off")
+
     def home(self) -> None:
-        self._emit(_terminated(self._session.address, bytes((0x01, 0x06, 0x04))))
+        self._emit(_terminated(self._session.address, self._session.profile.pan_tilt_home))
+
+    def _emit_optional(self, body: bytes | None, feature: str) -> None:
+        if body is None:
+            if feature not in self._warned:
+                self._warned.add(feature)
+                logger.warning(
+                    "visca %s/%s has no command for %s; not sent",
+                    self._session.profile.manufacturer,
+                    self._session.profile.model,
+                    feature,
+                )
+            return
+        self._emit(_terminated(self._session.address, body))

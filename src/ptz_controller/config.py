@@ -19,6 +19,7 @@ from ptz_controller.actions import (
     MacroStep,
 )
 from ptz_controller.companion import ENDPOINTS, CompanionAction, CompanionConnection
+from ptz_controller.protocols.visca_profiles import MANUFACTURERS, resolve_identity
 
 EDGES = {"press", "down", "up", "hold"}
 SERIAL_PROTOCOLS = {"pelco_d", "pelco_p", "visca_serial"}
@@ -74,6 +75,8 @@ class CameraConfig:
     tilt_speed_max: int
     zoom_speed_max: int
     focus_speed: int
+    manufacturer: str = "generic"
+    model: str = "generic"
 
 
 @dataclass(frozen=True)
@@ -286,6 +289,11 @@ def form_config_mapping(text: str) -> dict:
             continue
         camera = dict(item)
         camera.pop("baud", None)
+        manufacturer, model = resolve_identity(
+            camera.get("manufacturer"), camera.get("model")
+        )
+        camera["manufacturer"] = manufacturer
+        camera["model"] = model
         cameras.append(camera)
     mapping["cameras"] = cameras
     joystick = dict(mapping.get("joystick") or {})
@@ -521,6 +529,8 @@ def _camera(index: int, raw: object) -> tuple[CameraConfig, int | None]:
         allowed = {
             "id",
             "protocol",
+            "manufacturer",
+            "model",
             "address",
             "port",
             "baud",
@@ -532,6 +542,7 @@ def _camera(index: int, raw: object) -> tuple[CameraConfig, int | None]:
         _reject_unknown(data, allowed, where)
         address_max = 255 if protocol == "pelco_d" else 32
         default_baud = 2400 if protocol == "pelco_d" else 4800
+        manufacturer, model = _camera_identity(data, where)
         return (
             CameraConfig(
                 id=camera_id,
@@ -555,6 +566,8 @@ def _camera(index: int, raw: object) -> tuple[CameraConfig, int | None]:
                 focus_speed=_int(
                     data.get("focus_speed", 2), f"{where}.focus_speed", minimum=0, maximum=3
                 ),
+                manufacturer=manufacturer,
+                model=model,
             ),
             specified,
         )
@@ -562,6 +575,8 @@ def _camera(index: int, raw: object) -> tuple[CameraConfig, int | None]:
         allowed = {
             "id",
             "protocol",
+            "manufacturer",
+            "model",
             "address",
             "port",
             "baud",
@@ -570,6 +585,7 @@ def _camera(index: int, raw: object) -> tuple[CameraConfig, int | None]:
             "zoom_speed_max",
         }
         _reject_unknown(data, allowed, where)
+        manufacturer, model = _camera_identity(data, where)
         return (
             CameraConfig(
                 id=camera_id,
@@ -592,12 +608,16 @@ def _camera(index: int, raw: object) -> tuple[CameraConfig, int | None]:
                     data.get("zoom_speed_max", 7), f"{where}.zoom_speed_max", minimum=0, maximum=7
                 ),
                 focus_speed=0,
+                manufacturer=manufacturer,
+                model=model,
             ),
             specified,
         )
     allowed = {
         "id",
         "protocol",
+        "manufacturer",
+        "model",
         "host",
         "port",
         "pan_speed_max",
@@ -605,6 +625,7 @@ def _camera(index: int, raw: object) -> tuple[CameraConfig, int | None]:
         "zoom_speed_max",
     }
     _reject_unknown(data, allowed, where)
+    manufacturer, model = _camera_identity(data, where)
     return (
         CameraConfig(
             id=camera_id,
@@ -624,9 +645,30 @@ def _camera(index: int, raw: object) -> tuple[CameraConfig, int | None]:
                 data.get("zoom_speed_max", 7), f"{where}.zoom_speed_max", minimum=0, maximum=7
             ),
             focus_speed=0,
+            manufacturer=manufacturer,
+            model=model,
         ),
         None,
     )
+
+
+def _camera_identity(data: dict, where: str) -> tuple[str, str]:
+    manufacturer = data.get("manufacturer")
+    model = data.get("model")
+    if manufacturer is not None:
+        manufacturer = _str(manufacturer, f"{where}.manufacturer")
+    if model is not None:
+        model = _str(model, f"{where}.model")
+    manufacturer, model = resolve_identity(manufacturer, model)
+    info = MANUFACTURERS.get(manufacturer)
+    if info is None:
+        known = ", ".join(MANUFACTURERS)
+        raise ConfigError(f"{where}.manufacturer must be one of {known}")
+    models = info["models"]
+    if not isinstance(models, dict) or model not in models:
+        known = ", ".join(models) if isinstance(models, dict) else ""
+        raise ConfigError(f"{where}.model must be one of {known} for {manufacturer}")
+    return manufacturer, model
 
 
 def _station(raw: object) -> StationConfig | None:

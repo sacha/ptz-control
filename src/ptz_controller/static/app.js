@@ -47,6 +47,8 @@ const HELP = {
   section_cameras: "Cameras this station can select. Put the same list on every Pi. Only the serial owner opens the adapter and sends VISCA-over-IP. A command goes to the camera selected on that station.",
   default_camera: "Camera selected when the service starts. Empty uses the first camera id in the list.",
   camera_id: "Name of this camera, 1 to 32 letters, digits, dot, underscore, or hyphen. Button bindings and default camera use this id. Each id must be unique.",
+  camera_manufacturer: "Camera maker. Generic keeps the VISCA commands this controller already sent. Hollyland uses the Astra P1 command list. Pelco-D and Pelco-P frames stay the same. A camera with manufacturer and model unset is treated as Generic.",
+  camera_model: "Camera model for the chosen manufacturer. Generic uses the existing VISCA list. Hollyland Astra P1 uses the Hollyland VISCA spreadsheet, including one-click focus, menu confirm and return, and tracking on and off.",
   camera_protocol: "pelco_d, pelco_p, visca_serial, or visca_ip. Serial protocols use address plus a serial port. visca_ip uses host and UDP port. Changing protocol rebuilds the fields that protocol needs.",
   camera_address: "Camera address on the serial bus. Pelco-D is 1 to 255. Pelco-P is 1 to 32; the wire byte is this number minus 1. VISCA serial is 1 to 7.",
   camera_host: "IPv4 address or hostname of a VISCA-over-IP camera. The Hollyland Astra P1 uses this protocol. 192.0.2.40 is a documentation address, not a camera on your LAN.",
@@ -104,7 +106,7 @@ const HELP = {
   button_code: "Evdev button code. Type a decimal code or a name from dump-devices. Empty leaves a template that is skipped. On the Farm Sim side panel, pick the mapped control name. A code that is not in that map stays a plain value and is changed in advanced YAML.",
   button_edge: "When the binding fires. press or down fires on key down. up fires on release. hold fires on down and up. Kernel auto-repeat is ignored. Lens drive needs hold, or press with pulse ms. Step, preset, and select camera cannot use hold.",
   button_kind: "ptz runs a local camera action. companion presses a Companion action defined above. macro runs a named sequence of camera actions.",
-  button_ptz: "Camera action for this button. select_camera needs camera. Preset recall, store, and clear need preset. Lens actions need hold or pulse ms. Pan, tilt, and zoom steps need step. preset_save is a modifier: while held, a preset_recall press stores that preset.",
+  button_ptz: "Camera action for this button. select_camera needs camera. Preset recall, store, and clear need preset. Lens actions need hold or pulse ms. Pan, tilt, and zoom steps need step. preset_save is a modifier: while held, a preset_recall press stores that preset. tracking_on, tracking_off, menu_confirm, and menu_return are sent only when the selected camera's command list includes them.",
   button_companion: "Companion action this button runs. The name must match an action in the Companion section.",
   button_macro: "Macro this button runs. The name must match a macro in the Macros section. The binding is a one-shot: press, down, or up.",
   button_camera: "Camera id this station selects. select_camera changes which camera this station sends to. It does not take the other station's camera by itself.",
@@ -260,6 +262,32 @@ function selectInput(options, value) {
   }
   if (value != null) select.value = String(value);
   return select;
+}
+function labeledSelect(choices, value) {
+  const select = document.createElement("select");
+  for (const choice of choices) {
+    const item = document.createElement("option");
+    item.value = choice.id;
+    item.textContent = choice.label;
+    select.append(item);
+  }
+  if (value != null) select.value = String(value);
+  return select;
+}
+function manufacturerChoices() {
+  return META.camera_manufacturers || [
+    {id: "generic", label: "Generic", models: [{id: "generic", label: "Generic"}]}
+  ];
+}
+function modelsForManufacturer(manufacturer) {
+  const found = manufacturerChoices().find(item => item.id === manufacturer);
+  return (found && found.models) || [{id: "generic", label: "Generic"}];
+}
+function cameraIdentity(camera) {
+  const manufacturer = camera.manufacturer || "generic";
+  const models = modelsForManufacturer(manufacturer);
+  const model = camera.model || (models[0] && models[0].id) || "generic";
+  return {manufacturer, model};
 }
 function serialLimitChoices() {
   return (META.serial_limits || [10, 25, 50, 100]).map(String);
@@ -682,6 +710,11 @@ function cameraCard(camera, index) {
   card.dataset.camera = String(index);
   const protocol = selectInput(["pelco_d", "pelco_p", "visca_serial", "visca_ip"], camera.protocol);
   protocol.dataset.field = "protocol";
+  const identity = cameraIdentity(camera);
+  const manufacturer = labeledSelect(manufacturerChoices(), identity.manufacturer);
+  manufacturer.dataset.field = "manufacturer";
+  const model = labeledSelect(modelsForManufacturer(identity.manufacturer), identity.model);
+  model.dataset.field = "model";
   const id = textInput(camera.id, {dataset: {field: "id"}});
   const address = numberInput(camera.address, {dataset: {field: "address"}});
   const host = textInput(camera.host, {dataset: {field: "host"}});
@@ -696,6 +729,8 @@ function cameraCard(camera, index) {
   const pelco = camera.protocol === "pelco_d" || camera.protocol === "pelco_p";
   card.append(
     field("id", id, "camera_id"),
+    field("manufacturer", manufacturer, "camera_manufacturer"),
+    field("model", model, "camera_model"),
     field("protocol", protocol, "camera_protocol"),
     field("address", address, "camera_address"),
     field("host", host, "camera_host"),
@@ -708,6 +743,14 @@ function cameraCard(camera, index) {
   address.parentElement.classList.toggle("hidden", !serial);
   host.parentElement.classList.toggle("hidden", serial);
   focus.parentElement.classList.toggle("hidden", !pelco);
+  manufacturer.addEventListener("change", () => {
+    const next = collectForm();
+    next.cameras[index].manufacturer = manufacturer.value;
+    const models = modelsForManufacturer(manufacturer.value);
+    next.cameras[index].model = (models[0] && models[0].id) || "generic";
+    config = next;
+    renderForm();
+  });
   protocol.addEventListener("change", () => {
     const next = collectForm();
     next.cameras[index].protocol = protocol.value;
@@ -1262,6 +1305,8 @@ function renderForm() {
     const next = collectForm();
     next.cameras.push({
       id: "cam" + (next.cameras.length + 1),
+      manufacturer: "generic",
+      model: "generic",
       protocol: "visca_ip",
       host: "192.0.2.40",
       port: 52381
@@ -1449,6 +1494,8 @@ function collectForm() {
     const protocol = card.querySelector('[data-field="protocol"]').value;
     const camera = {
       id: card.querySelector('[data-field="id"]').value.trim(),
+      manufacturer: card.querySelector('[data-field="manufacturer"]').value,
+      model: card.querySelector('[data-field="model"]').value,
       protocol,
       pan_speed_max: parseOptionalNumber(
         card.querySelector('[data-field="pan_speed_max"]').value

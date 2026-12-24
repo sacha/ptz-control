@@ -27,6 +27,7 @@ from collections.abc import Callable
 
 from ptz_controller.protocols.base import Motion
 from ptz_controller.protocols.visca import ViscaSerial
+from ptz_controller.protocols.visca_profiles import GENERIC, ViscaProfile
 
 logger = logging.getLogger(__name__)
 
@@ -62,6 +63,7 @@ class ViscaIP(ViscaSerial):
         pan_speed_max: int = 0x18,
         tilt_speed_max: int = 0x14,
         zoom_speed_max: int = 7,
+        profile: ViscaProfile = GENERIC,
     ) -> None:
         super().__init__(
             address=1,
@@ -69,6 +71,7 @@ class ViscaIP(ViscaSerial):
             pan_speed_max=pan_speed_max,
             tilt_speed_max=tilt_speed_max,
             zoom_speed_max=zoom_speed_max,
+            profile=profile,
         )
         self.host = host
         self.ip_port = port
