@@ -440,6 +440,27 @@ joystick:
     assert config.joystick.zoom.code == 2
 
 
+def test_button_code_accepts_decimal_string_and_evdev_name(tmp_path):
+    path = tmp_path / "config.yaml"
+    path.write_text(
+        """
+joystick:
+  name_contains: panel
+  pan: {code: ABS_X, deadzone: 0, expo: 0}
+  tilt: {code: 1, deadzone: 0, expo: 0}
+  zoom: {code: 2, deadzone: 0, expo: 0}
+buttons:
+  - {name: panel-22, code: "709", edge: press, action: ptz:home}
+  - {name: south, code: BTN_SOUTH, edge: press, action: ptz:home}
+""",
+        encoding="utf-8",
+    )
+    config = load_config(path)
+    assert config.joystick.pan.code == 0
+    assert config.buttons[0].code == 709
+    assert config.buttons[1].code == 304
+
+
 def test_coarse_and_fine_codes_load_from_integers_and_names(tmp_path):
     path = tmp_path / "config.yaml"
     path.write_text(

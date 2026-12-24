@@ -398,6 +398,54 @@ buttons:
         httpd.server_close()
 
 
+def test_form_save_accepts_button_code_709(tmp_path):
+    path = tmp_path / "config.yaml"
+    path.write_text(EXAMPLE.read_text(encoding="utf-8"), encoding="utf-8")
+    live = LiveState(load_config(path), path)
+    httpd, port = _serve(live)
+    try:
+        _page, _css, script = _page_assets(port)
+        assert r"/^-?\d+$/" in script
+        mapping = json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/api/config.json"))
+        mapping["buttons"][0]["code"] = "709"
+        mapping["buttons"][0]["camera"] = "astra"
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{port}/api/config.json",
+            data=json.dumps(mapping).encode(),
+            method="PUT",
+            headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(request) as response:
+            assert response.status == 204
+        saved = load_config(path)
+        assert saved.buttons[0].code == 709
+        reloaded = json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/api/config.json"))
+        assert str(reloaded["buttons"][0]["code"]) == "709"
+        yaml_text = path.read_text(encoding="utf-8")
+        yaml_int = yaml_text.replace("code: '709'", "code: 709", 1)
+        yaml_int = yaml_int.replace('code: "709"', "code: 709", 1)
+        yaml_save = urllib.request.Request(
+            f"http://127.0.0.1:{port}/api/config",
+            data=yaml_int.encode(),
+            method="PUT",
+        )
+        with urllib.request.urlopen(yaml_save) as response:
+            assert response.status == 204
+        assert load_config(path).buttons[0].code == 709
+        named = path.read_text(encoding="utf-8").replace("code: 709", "code: BTN_SOUTH", 1)
+        yaml_named = urllib.request.Request(
+            f"http://127.0.0.1:{port}/api/config",
+            data=named.encode(),
+            method="PUT",
+        )
+        with urllib.request.urlopen(yaml_named) as response:
+            assert response.status == 204
+        assert load_config(path).buttons[0].code == 304
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
 def test_form_page_keeps_unknown_joystick_code_fields_and_unmapped_plain_codes(tmp_path):
     path = tmp_path / "config.yaml"
     path.write_text(EXAMPLE.read_text(encoding="utf-8"), encoding="utf-8")
