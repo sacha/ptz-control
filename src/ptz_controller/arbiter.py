@@ -1,10 +1,11 @@
 """Last-active station wins, per camera.
 
 An active packet (stick outside the deadzone, a held lens button, or a button
-action) takes that camera and starts a hold. While the hold lasts, centered
-packets from that same station still apply, so the stop gets through. After
-the hold, a resting stick is ignored and does not cancel whoever is moving.
-Another station's active packet preempts immediately.
+action) takes that camera and starts a hold. Centered packets from the station
+that owns the camera still apply after that hold, so a late stick release still
+stops the camera. A resting stick from any other station is ignored and does
+not cancel whoever is moving. Another station's active packet preempts
+immediately.
 """
 
 from __future__ import annotations
@@ -43,7 +44,7 @@ class Arbiter:
                 logger.info("lease camera=%s station=%s", packet.camera, packet.station)
             self._leases[packet.camera] = _Lease(packet.station, now + self.hold_seconds)
             return True
-        if lease is not None and lease.station == packet.station and now <= lease.until:
+        if lease is not None and lease.station == packet.station:
             return True
         return False
 
