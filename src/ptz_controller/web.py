@@ -1,4 +1,4 @@
-"""LAN debug page. A configured password is required. Do not forward the port."""
+"""LAN debug page. A configured password is required. A blank password leaves it open."""
 
 from __future__ import annotations
 
@@ -69,7 +69,7 @@ PAGE = """<!DOCTYPE html>
     <img src="/favicon.svg" alt="" width="34" height="34">
     <div>
       <h1>PTZ controller</h1>
-      <p class="note">Local network only. This page requires the configured password.</p>
+      <p class="note">__ACCESS_NOTE__</p>
     </div>
   </div>
   <nav>
@@ -78,6 +78,7 @@ PAGE = """<!DOCTYPE html>
     <button type="button" class="tab" data-tab="config">Config</button>
   </nav>
 </header>
+__OPEN_ACCESS__
 <main class="app-main">
 <div class="status-strip">
   <p id="role"></p>
@@ -191,7 +192,18 @@ advanced YAML mode.</p>
 """
 
 
-def page_html() -> str:
+ACCESS_NOTE_PROTECTED = "Local network only. This page requires the configured password."
+ACCESS_NOTE_OPEN = "Local network only. No password is set."
+OPEN_ACCESS_BANNER = (
+    '<p id="open-access" class="open-access" role="alert">'
+    "<strong>No web password is set.</strong> "
+    "Anyone who can open this page can view the controller, change its configuration, "
+    "and use every web function. Set <code>web.password</code> in the config to require "
+    "a password.</p>"
+)
+
+
+def page_html(open_access: bool = False) -> str:
     meta = {
         "ptz_actions": list(PTZ_ACTIONS),
         "lens_actions": list(LENS_ACTIONS),
@@ -202,7 +214,13 @@ def page_html() -> str:
         "panel": panel_gui_payload(),
         "camera_manufacturers": manufacturer_choices(),
     }
-    return PAGE.replace("__META__", json.dumps(meta))
+    note = ACCESS_NOTE_OPEN if open_access else ACCESS_NOTE_PROTECTED
+    banner = OPEN_ACCESS_BANNER if open_access else ""
+    return (
+        PAGE.replace("__META__", json.dumps(meta))
+        .replace("__ACCESS_NOTE__", note)
+        .replace("__OPEN_ACCESS__", banner)
+    )
 
 
 @lru_cache(maxsize=16)
@@ -252,7 +270,8 @@ def _handler(live: LiveState):
                 return
             path = urlparse(self.path).path
             if path == "/":
-                self._send(200, "text/html; charset=utf-8", page_html())
+                open_access = not _current_password(live)
+                self._send(200, "text/html; charset=utf-8", page_html(open_access))
             elif path in STATIC_FILES:
                 name, content_type = STATIC_FILES[path]
                 try:
@@ -426,8 +445,7 @@ def _handler(live: LiveState):
         def _authorize(self) -> bool:
             password = _current_password(live)
             if not password:
-                self._send(403, "text/plain; charset=utf-8", "web password is not configured")
-                return False
+                return True
             given = _basic_password(self.headers.get("Authorization", ""))
             if given is None or not hmac.compare_digest(
                 given.encode("utf-8"), password.encode("utf-8")

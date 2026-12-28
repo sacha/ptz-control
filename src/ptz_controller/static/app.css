@@ -322,6 +322,27 @@ legend {
   border: 1px solid #efd48a;
 }
 
+.open-access {
+  margin: 0;
+  padding: 0.9rem 1.25rem;
+  background: var(--danger);
+  color: #fff8f6;
+  font-size: 1.02rem;
+  font-weight: 600;
+  line-height: 1.4;
+  border-bottom: 3px solid #7a160f;
+}
+
+.open-access strong {
+  display: inline;
+  font-size: 1.08rem;
+}
+
+.open-access code {
+  background: rgba(255, 255, 255, 0.16);
+  color: inherit;
+}
+
 .row { margin: 0.25rem 0; }
 
 .card {

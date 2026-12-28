@@ -107,6 +107,8 @@ def test_authenticated_web_requests_are_accepted(tmp_path):
             page = response.read().decode()
             assert response.status == 200
         assert "PTZ controller" in page
+        assert "This page requires the configured password." in page
+        assert 'id="open-access"' not in page
         with _open(f"http://127.0.0.1:{port}/app.js", PASSWORD) as response:
             assert response.status == 200
         with _open(f"http://127.0.0.1:{port}/api/state", PASSWORD) as response:
@@ -122,18 +124,76 @@ def test_authenticated_web_requests_are_accepted(tmp_path):
         httpd.server_close()
 
 
-def test_missing_password_denies_web_access(tmp_path):
+def _assert_open_access(port: int, path: Path) -> None:
+    opener = urllib.request.build_opener()
+    with opener.open(f"http://127.0.0.1:{port}/") as response:
+        page = response.read().decode()
+        assert response.status == 200
+    assert "PTZ controller" in page
+    assert 'id="open-access"' in page
+    assert "No web password is set." in page
+    assert "Set <code>web.password</code> in the config to require a password." in page
+    assert "No password is set." in page
+    for target in (
+        "/app.css",
+        "/app.js",
+        "/api/state",
+        "/api/config",
+        "/api/config.json",
+        "/api/config/backup",
+        "/api/serial",
+    ):
+        with opener.open(f"http://127.0.0.1:{port}{target}") as response:
+            assert response.status == 200
+    css = opener.open(f"http://127.0.0.1:{port}/app.css").read().decode()
+    assert ".open-access" in css
+    mapping = json.load(opener.open(f"http://127.0.0.1:{port}/api/config.json"))
+    mapping["joystick"]["repeat_hz"] = 12
+    request = urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/config.json",
+        data=json.dumps(mapping).encode(),
+        method="PUT",
+        headers={"Content-Type": "application/json"},
+    )
+    with opener.open(request) as response:
+        assert response.status == 204
+    assert load_config(path).joystick.repeat_hz == 12
+    limit = urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/serial-limit",
+        data=json.dumps({"serial_limit": 25}).encode(),
+        method="PUT",
+        headers={"Content-Type": "application/json"},
+    )
+    with opener.open(limit) as response:
+        assert response.status == 204
+    assert load_config(path).web.serial_limit == 25
+
+
+def test_missing_password_allows_open_web_access(tmp_path):
     path = tmp_path / "config.yaml"
     text = EXAMPLE.read_text(encoding="utf-8").replace("  password: change-me-web\n", "")
     path.write_text(text, encoding="utf-8")
     live = LiveState(load_config(path), path)
+    assert live.get_config().web.password is None
     httpd, port = _serve(live)
     try:
-        try:
-            _open(f"http://127.0.0.1:{port}/", PASSWORD)
-            raise AssertionError("web UI opened with no password configured")
-        except urllib.error.HTTPError as exc:
-            assert exc.code == 403
+        _assert_open_access(port, path)
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def test_blank_password_allows_open_web_access(tmp_path):
+    path = tmp_path / "config.yaml"
+    text = EXAMPLE.read_text(encoding="utf-8").replace(
+        "  password: change-me-web\n", '  password: ""\n'
+    )
+    path.write_text(text, encoding="utf-8")
+    live = LiveState(load_config(path), path)
+    assert live.get_config().web.password is None
+    httpd, port = _serve(live)
+    try:
+        _assert_open_access(port, path)
     finally:
         httpd.shutdown()
         httpd.server_close()
