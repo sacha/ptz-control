@@ -13,6 +13,7 @@ import hashlib
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tarfile
@@ -20,6 +21,8 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 DEFAULT_REPO = "sacha/ptz-control"
@@ -39,6 +42,7 @@ class Layout:
     def __init__(self) -> None:
         self.prefix = env_path("PTZ_PREFIX", "/opt/ptz-controller")
         self.previous = env_path("PTZ_PREVIOUS", "/opt/ptz-controller.prev")
+        self.staging = env_path("PTZ_STAGING", str(self.prefix) + ".next")
         self.config_dir = env_path("PTZ_CONFIG_DIR", "/etc/ptz-controller")
         self.systemd_dir = env_path("PTZ_SYSTEMD_DIR", "/etc/systemd/system")
         self.bin_dir = env_path("PTZ_BIN_DIR", "/usr/local/bin")
@@ -59,13 +63,34 @@ class Layout:
     def stamp(self) -> Path:
         return self.prefix / ".ptz-release"
 
+    @property
+    def binary(self) -> Path:
+        return self.prefix / "bin" / "ptz-controller"
+
 
 def log(message: str) -> None:
-    print(message, file=sys.stderr)
+    print(message, file=sys.stderr, flush=True)
 
 
-def run(command: list[str], *, check: bool = True) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(command, check=check, text=True, capture_output=True)
+@contextmanager
+def step(message: str) -> Iterator[None]:
+    log(message)
+    started = time.monotonic()
+    try:
+        yield
+    finally:
+        log(f"{message} ({time.monotonic() - started:.1f}s)")
+
+
+def maybe_interrupt(point: str) -> None:
+    if os.environ.get("PTZ_TEST_INTERRUPT") == point:
+        raise KeyboardInterrupt
+
+
+def run(
+    command: list[str], *, check: bool = True, capture: bool = True
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(command, check=check, text=True, capture_output=capture)
 
 
 def require_root() -> None:
@@ -231,19 +256,36 @@ def copy_file(source: Path, destination: Path, mode: int) -> None:
     os.chmod(destination, mode)
 
 
+def files_equal(left: Path, right: Path) -> bool:
+    if not left.is_file() or not right.is_file():
+        return False
+    return left.read_bytes() == right.read_bytes()
+
+
 def backup_path(layout: Layout, name: str) -> Path:
     return layout.previous.parent / f"{layout.previous.name}.{name}"
 
 
-def save_sidecar(layout: Layout) -> None:
-    mapping = {
+def sidecar_mapping(layout: Layout) -> dict[str, Path]:
+    return {
         "unit": layout.systemd_dir / layout.unit,
         "firstboot": layout.systemd_dir / layout.firstboot_unit,
         "boot-config": layout.sbin_dir / "ptz-install-boot-config",
         "updater": layout.sbin_dir / "ptz-update",
         "cli": layout.bin_dir / "ptz-controller",
     }
-    for name, path in mapping.items():
+
+
+def sidecars_saved(layout: Layout) -> bool:
+    for name in sidecar_mapping(layout):
+        saved = backup_path(layout, name)
+        if saved.exists() or saved.is_symlink():
+            return True
+    return False
+
+
+def save_sidecar(layout: Layout) -> None:
+    for name, path in sidecar_mapping(layout).items():
         saved = backup_path(layout, name)
         if saved.exists() or saved.is_symlink():
             saved.unlink()
@@ -255,14 +297,7 @@ def save_sidecar(layout: Layout) -> None:
 
 
 def restore_sidecar(layout: Layout) -> None:
-    mapping = {
-        "unit": layout.systemd_dir / layout.unit,
-        "firstboot": layout.systemd_dir / layout.firstboot_unit,
-        "boot-config": layout.sbin_dir / "ptz-install-boot-config",
-        "updater": layout.sbin_dir / "ptz-update",
-        "cli": layout.bin_dir / "ptz-controller",
-    }
-    for name, path in mapping.items():
+    for name, path in sidecar_mapping(layout).items():
         saved = backup_path(layout, name)
         if path.is_symlink() or path.exists():
             path.unlink()
@@ -275,18 +310,28 @@ def restore_sidecar(layout: Layout) -> None:
 
 
 def clear_sidecars(layout: Layout) -> None:
-    for name in ("unit", "firstboot", "boot-config", "updater", "cli"):
+    for name in sidecar_mapping(layout):
         saved = backup_path(layout, name)
         if saved.is_symlink() or saved.exists():
             saved.unlink()
 
 
+def discard_staging(layout: Layout) -> None:
+    if layout.staging.exists():
+        shutil.rmtree(layout.staging)
+
+
+def install_is_complete(layout: Layout) -> bool:
+    return layout.prefix.exists() and layout.stamp.is_file() and layout.binary.exists()
+
+
 def recover_interrupted(layout: Layout) -> None:
+    discard_staging(layout)
     if not layout.previous.exists():
         return
     # A finished update writes the stamp, then removes the previous tree.
-    # If both exist and the stamp is present, the new tree is the one to keep.
-    if layout.prefix.exists() and layout.stamp.is_file():
+    # If both exist and the stamp and binary are present, the new tree is kept.
+    if install_is_complete(layout):
         shutil.rmtree(layout.previous)
         clear_sidecars(layout)
         return
@@ -296,50 +341,67 @@ def recover_interrupted(layout: Layout) -> None:
     layout.previous.rename(layout.prefix)
     restore_sidecar(layout)
     clear_sidecars(layout)
+    systemctl(layout, "daemon-reload", check=False)
 
 
-def ensure_build_backend(layout: Layout) -> None:
+def venv_is_valid(path: Path) -> bool:
+    python = path / "bin" / "python"
+    pip = path / "bin" / "pip"
+    cfg = path / "pyvenv.cfg"
+    if not (python.exists() and pip.exists() and cfg.is_file()):
+        return False
+    probe = run(
+        [str(python), "-c", "import sys; raise SystemExit(0 if sys.prefix != sys.base_prefix else 1)"],
+        check=False,
+    )
+    return probe.returncode == 0
+
+
+def copy_venv(source: Path, destination: Path) -> None:
+    if destination.exists():
+        shutil.rmtree(destination)
+    # Copy file contents. Hard links would let a later in-place rewrite
+    # change the live tree that is still serving as the rollback copy.
+    shutil.copytree(source, destination, symlinks=True)
+
+
+def retarget_venv(venv: Path, old_root: Path, new_root: Path) -> None:
+    old = str(old_root)
+    new = str(new_root)
+    if old == new:
+        return
+    bindir = venv / "bin"
+    if bindir.is_dir():
+        for path in bindir.iterdir():
+            if path.is_symlink() or not path.is_file():
+                continue
+            try:
+                text = path.read_text(encoding="utf-8")
+            except UnicodeDecodeError:
+                continue
+            if old not in text:
+                continue
+            path.write_text(text.replace(old, new), encoding="utf-8")
+            os.chmod(path, path.stat().st_mode | 0o111)
+    cfg = venv / "pyvenv.cfg"
+    if cfg.is_file():
+        text = cfg.read_text(encoding="utf-8")
+        if old in text:
+            cfg.write_text(text.replace(old, new), encoding="utf-8")
+
+
+def ensure_build_backend(venv: Path) -> None:
     """`--no-build-isolation` needs setuptools in the venv or on the system path."""
-    python = layout.prefix / "bin" / "python"
+    python = venv / "bin" / "python"
     probe = run([str(python), "-c", "import setuptools"], check=False)
     if probe.returncode == 0:
         return
-    pip = layout.prefix / "bin" / "pip"
-    run([str(pip), "install", "setuptools", "wheel"])
+    run([str(python), "-m", "pip", "install", "setuptools", "wheel"], capture=False)
 
 
-def install_venv(layout: Layout, source: Path) -> None:
-    if layout.prefix.exists():
-        shutil.rmtree(layout.prefix)
-    run([layout.python, "-m", "venv", "--system-site-packages", str(layout.prefix)])
-    pip = layout.prefix / "bin" / "pip"
-    python = layout.prefix / "bin" / "python"
-    ensure_build_backend(layout)
-    run(
-        [
-            str(pip),
-            "install",
-            "--no-deps",
-            "--no-build-isolation",
-            str(source),
-        ]
-    )
-    if smoke(layout, check=False) != 0:
-        run([str(pip), "install", "--no-build-isolation", str(source)])
-    if smoke(layout, check=False) != 0:
-        detail = smoke_output(layout)
-        raise UpdateError(f"new application failed its smoke check: {detail}")
-    version = (source / "VERSION").read_text(encoding="utf-8").strip() if (source / "VERSION").is_file() else ""
-    layout.stamp.write_text(version + "\n", encoding="utf-8")
-    cli = layout.bin_dir / "ptz-controller"
-    if cli.is_symlink() or cli.exists():
-        cli.unlink()
-    layout.bin_dir.mkdir(parents=True, exist_ok=True)
-    cli.symlink_to(python.parent / "ptz-controller")
-
-
-def smoke_output(layout: Layout) -> str:
-    python = layout.prefix / "bin" / "python"
+def smoke_output(layout: Layout, venv: Path | None = None) -> str:
+    root = venv or layout.prefix
+    python = root / "bin" / "python"
     result = run(
         [
             str(python),
@@ -348,38 +410,132 @@ def smoke_output(layout: Layout) -> str:
         ],
         check=False,
     )
-    help_result = run([str(layout.prefix / "bin" / "ptz-controller"), "--help"], check=False)
+    help_result = run(
+        [str(python), str(root / "bin" / "ptz-controller"), "--help"],
+        check=False,
+    )
     return (result.stderr or result.stdout or help_result.stderr or "smoke check failed").strip()
 
 
-def smoke(layout: Layout, *, check: bool = True) -> int:
+def smoke(layout: Layout, *, check: bool = True, venv: Path | None = None) -> int:
     if os.environ.get("PTZ_FORCE_SMOKE_FAIL") == "1":
         if check:
             raise UpdateError("new application failed its smoke check")
         return 1
-    python = layout.prefix / "bin" / "python"
+    root = venv or layout.prefix
+    python = root / "bin" / "python"
     imported = run(
         [str(python), "-c", "import evdev, serial, yaml, ptz_controller"],
         check=False,
     )
-    helped = run([str(layout.prefix / "bin" / "ptz-controller"), "--help"], check=False)
+    helped = run(
+        [str(python), str(root / "bin" / "ptz-controller"), "--help"],
+        check=False,
+    )
     code = 0 if imported.returncode == 0 and helped.returncode == 0 else 1
     if check and code != 0:
-        raise UpdateError(f"new application failed its smoke check: {smoke_output(layout)}")
+        raise UpdateError(f"new application failed its smoke check: {smoke_output(layout, root)}")
     return code
 
 
-def install_units(layout: Layout, source: Path) -> None:
-    copy_file(source / "image" / "ptz-controller.service", layout.systemd_dir / layout.unit, 0o644)
+def install_package(venv: Path, source: Path) -> None:
+    python = venv / "bin" / "python"
+    ensure_build_backend(venv)
+    with step("installing application"):
+        run(
+            [
+                str(python),
+                "-m",
+                "pip",
+                "install",
+                "--no-deps",
+                "--no-build-isolation",
+                str(source),
+            ],
+            capture=False,
+        )
+
+
+def prepare_staging(layout: Layout, source: Path) -> None:
+    discard_staging(layout)
+    maybe_interrupt("staging")
+    if venv_is_valid(layout.prefix):
+        with step("reusing existing virtual environment"):
+            copy_venv(layout.prefix, layout.staging)
+            retarget_venv(layout.staging, layout.prefix, layout.staging)
+    else:
+        with step("creating virtual environment"):
+            run(
+                [layout.python, "-m", "venv", "--system-site-packages", str(layout.staging)],
+                capture=False,
+            )
+    stamp = layout.staging / ".ptz-release"
+    if stamp.exists():
+        stamp.unlink()
+    maybe_interrupt("venv")
+    install_package(layout.staging, source)
+    if smoke(layout, check=False, venv=layout.staging) != 0:
+        with step("installing application dependencies"):
+            run(
+                [
+                    str(layout.staging / "bin" / "python"),
+                    "-m",
+                    "pip",
+                    "install",
+                    "--no-build-isolation",
+                    str(source),
+                ],
+                capture=False,
+            )
+    with step("running smoke check"):
+        if smoke(layout, check=False, venv=layout.staging) != 0:
+            detail = smoke_output(layout, layout.staging)
+            raise UpdateError(f"new application failed its smoke check: {detail}")
+    maybe_interrupt("smoke")
+
+
+def install_cli(layout: Layout) -> None:
+    cli = layout.bin_dir / "ptz-controller"
+    if cli.is_symlink() or cli.exists():
+        cli.unlink()
+    layout.bin_dir.mkdir(parents=True, exist_ok=True)
+    cli.symlink_to(layout.prefix / "bin" / "ptz-controller")
+
+
+def swap_in_staging(layout: Layout) -> None:
+    if layout.prefix.exists():
+        if layout.previous.exists():
+            shutil.rmtree(layout.previous)
+        layout.prefix.rename(layout.previous)
+    layout.staging.rename(layout.prefix)
+    retarget_venv(layout.prefix, layout.staging, layout.prefix)
+    maybe_interrupt("after-swap")
+
+
+def write_stamp(layout: Layout, source: Path) -> None:
+    version = (source / "VERSION").read_text(encoding="utf-8").strip() if (source / "VERSION").is_file() else ""
+    layout.stamp.write_text(version + "\n", encoding="utf-8")
+
+
+def install_units(layout: Layout, source: Path) -> bool:
+    changed = False
+    unit_src = source / "image" / "ptz-controller.service"
+    unit_dst = layout.systemd_dir / layout.unit
+    if not files_equal(unit_src, unit_dst):
+        copy_file(unit_src, unit_dst, 0o644)
+        changed = True
     firstboot = source / "image" / "ptz-firstboot.service"
-    if firstboot.is_file():
-        copy_file(firstboot, layout.systemd_dir / layout.firstboot_unit, 0o644)
+    firstboot_dst = layout.systemd_dir / layout.firstboot_unit
+    if firstboot.is_file() and not files_equal(firstboot, firstboot_dst):
+        copy_file(firstboot, firstboot_dst, 0o644)
+        changed = True
     boot = source / "image" / "ptz-install-boot-config"
     if boot.is_file():
         copy_file(boot, layout.sbin_dir / "ptz-install-boot-config", 0o755)
     updater = source / "image" / "ptz-update"
     copy_file(updater, layout.sbin_dir / "ptz-update", 0o755)
     copy_file(updater, layout.lib_dir / "ptz-update", 0o755)
+    return changed
 
 
 def ensure_service_account() -> None:
@@ -425,20 +581,52 @@ def wait_until_active(layout: Layout) -> None:
     raise UpdateError("ptz-controller.service did not become active after the update")
 
 
-def rollback(layout: Layout, was_active: bool, config_before: bytes | None) -> None:
+def rollback(
+    layout: Layout,
+    was_active: bool,
+    config_before: bytes | None,
+    *,
+    reload_units: bool,
+) -> None:
     log("update failed; restoring the previous application")
     systemctl(layout, "stop", layout.unit, check=False)
-    if layout.prefix.exists():
-        shutil.rmtree(layout.prefix)
+    discard_staging(layout)
     if layout.previous.exists():
+        if layout.prefix.exists():
+            shutil.rmtree(layout.prefix)
         layout.previous.rename(layout.prefix)
-    restore_sidecar(layout)
-    clear_sidecars(layout)
+    if sidecars_saved(layout):
+        restore_sidecar(layout)
+        clear_sidecars(layout)
     if read_config(layout) != config_before and config_before is not None:
         layout.config_file.write_bytes(config_before)
-    systemctl(layout, "daemon-reload", check=False)
+    if reload_units:
+        systemctl(layout, "daemon-reload", check=False)
     if was_active:
         systemctl(layout, "start", layout.unit, check=False)
+
+
+def restore_after_interrupt(
+    layout: Layout,
+    was_active: bool,
+    config_before: bytes | None,
+    *,
+    swapped: bool,
+    stopped: bool,
+    reload_units: bool,
+) -> None:
+    previous_int = signal.signal(signal.SIGINT, signal.SIG_IGN)
+    previous_term = signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    try:
+        if swapped or layout.previous.exists() or sidecars_saved(layout):
+            rollback(layout, was_active or stopped, config_before, reload_units=reload_units)
+        else:
+            discard_staging(layout)
+            if stopped and was_active:
+                systemctl(layout, "start", layout.unit, check=False)
+    finally:
+        signal.signal(signal.SIGINT, previous_int)
+        signal.signal(signal.SIGTERM, previous_term)
 
 
 def apply_source(layout: Layout, source: Path, *, install: bool) -> None:
@@ -448,35 +636,65 @@ def apply_source(layout: Layout, source: Path, *, install: bool) -> None:
     if not install and config_before is None:
         raise UpdateError(f"{layout.config_file} is missing; install the archive before updating")
     was_active = service_is_active(layout)
-    if was_active:
-        stopped = systemctl(layout, "stop", layout.unit, check=False)
-        if stopped.returncode != 0:
-            raise UpdateError("could not stop ptz-controller.service; nothing was replaced")
-    if layout.prefix.exists():
-        if layout.previous.exists():
-            shutil.rmtree(layout.previous)
-        layout.prefix.rename(layout.previous)
-    save_sidecar(layout)
+    stopped = False
+    swapped = False
+    reload_units = False
     try:
+        with step("preparing application"):
+            prepare_staging(layout, source)
+        if was_active:
+            with step("stopping ptz-controller.service"):
+                stopped_result = systemctl(layout, "stop", layout.unit, check=False)
+                if stopped_result.returncode != 0:
+                    raise UpdateError("could not stop ptz-controller.service; nothing was replaced")
+            stopped = True
+        save_sidecar(layout)
         if install:
             ensure_service_account()
             install_config_if_missing(layout, source)
             # First install may create the example config. That is not an update overwrite.
             if config_before is None:
                 config_before = read_config(layout)
-        install_venv(layout, source)
-        install_units(layout, source)
+        with step("activating new application"):
+            swap_in_staging(layout)
+            swapped = True
+            write_stamp(layout, source)
+            install_cli(layout)
+        with step("installing service files"):
+            units_changed = install_units(layout, source)
         restore_config_if_changed(layout, config_before)
-        systemctl(layout, "daemon-reload")
+        reload_units = install or units_changed
+        if reload_units:
+            with step("reloading systemd"):
+                maybe_interrupt("daemon-reload")
+                systemctl(layout, "daemon-reload")
+        else:
+            log("systemd units unchanged; skipping daemon-reload")
         if install:
             systemctl(layout, "enable", layout.unit, check=False)
             systemctl(layout, "enable", layout.firstboot_unit, check=False)
         if was_active or install:
-            systemctl(layout, "restart", layout.unit)
-            wait_until_active(layout)
+            with step("restarting ptz-controller.service"):
+                systemctl(layout, "restart", layout.unit)
+                wait_until_active(layout)
         restore_config_if_changed(layout, config_before)
+    except KeyboardInterrupt:
+        restore_after_interrupt(
+            layout,
+            was_active,
+            config_before,
+            swapped=swapped,
+            stopped=stopped,
+            reload_units=reload_units or install,
+        )
+        raise
     except Exception as exc:
-        rollback(layout, was_active or install, config_before)
+        rollback(
+            layout,
+            was_active or install,
+            config_before,
+            reload_units=reload_units or install,
+        )
         if isinstance(exc, UpdateError):
             raise
         if isinstance(exc, subprocess.CalledProcessError):
@@ -484,8 +702,10 @@ def apply_source(layout: Layout, source: Path, *, install: bool) -> None:
             raise UpdateError(detail) from exc
         raise UpdateError(str(exc)) from exc
     if layout.previous.exists():
-        shutil.rmtree(layout.previous)
+        with step("removing previous application"):
+            shutil.rmtree(layout.previous)
     clear_sidecars(layout)
+    discard_staging(layout)
     if was_active or install:
         log("ptz-controller.service is running the updated application")
     else:
@@ -493,18 +713,19 @@ def apply_source(layout: Layout, source: Path, *, install: bool) -> None:
 
 
 def download_release_archive(layout: Layout, version: str | None, work: Path) -> Path:
-    release = fetch_release(layout, version)
-    archive_asset = pick_asset(release, ".tar.gz")
-    checksum_asset = pick_asset(release, ".tar.gz.sha256")
-    archive_name = str(archive_asset["name"])
-    archive_path = work / archive_name
-    archive_path.write_bytes(http_get(asset_url(archive_asset)))
-    checksum_text = http_get(asset_url(checksum_asset)).decode()
-    expected = parse_sha256(checksum_text, archive_name)
-    actual = file_sha256(archive_path)
-    if actual != expected:
-        raise UpdateError(f"SHA256 mismatch for {archive_name}")
-    return archive_path
+    with step("downloading release archive"):
+        release = fetch_release(layout, version)
+        archive_asset = pick_asset(release, ".tar.gz")
+        checksum_asset = pick_asset(release, ".tar.gz.sha256")
+        archive_name = str(archive_asset["name"])
+        archive_path = work / archive_name
+        archive_path.write_bytes(http_get(asset_url(archive_asset)))
+        checksum_text = http_get(asset_url(checksum_asset)).decode()
+        expected = parse_sha256(checksum_text, archive_name)
+        actual = file_sha256(archive_path)
+        if actual != expected:
+            raise UpdateError(f"SHA256 mismatch for {archive_name}")
+        return archive_path
 
 
 def verify_local_archive(archive: Path) -> None:
@@ -539,12 +760,17 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _interrupt_handler(signum: int, frame: object) -> None:
+    raise KeyboardInterrupt
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     layout = Layout()
     if args.repo:
         layout.repo = args.repo
+    previous_term = signal.signal(signal.SIGTERM, _interrupt_handler)
     try:
         require_root()
         with tempfile.TemporaryDirectory(prefix="ptz-update-") as tmp:
@@ -556,17 +782,27 @@ def main(argv: list[str] | None = None) -> int:
                     archive = Path(args.archive)
                     if not archive.is_file():
                         raise UpdateError(f"archive not found: {archive}")
-                    verify_local_archive(archive)
+                    with step("checking archive checksum"):
+                        verify_local_archive(archive)
                 else:
                     archive = download_release_archive(layout, args.version, work)
-                source = safe_extract(archive, work / "extract")
+                with step("extracting archive"):
+                    source = safe_extract(archive, work / "extract")
             apply_source(layout, source, install=args.install)
+    except KeyboardInterrupt:
+        log("update interrupted")
+        return 130
     except UpdateError as exc:
         log(str(exc))
         return 1
     except subprocess.CalledProcessError as exc:
-        log(exc.stderr.strip() or str(exc))
+        detail = ""
+        if exc.stderr:
+            detail = exc.stderr.strip()
+        log(detail or str(exc))
         return 1
+    finally:
+        signal.signal(signal.SIGTERM, previous_term)
     return 0
 
 
