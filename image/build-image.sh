@@ -14,6 +14,9 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 WORK="${WORK:-$ROOT/build/image}"
 DIST="${DIST:-$ROOT/dist}"
+RELEASE_TAG="${RELEASE_TAG:-}"
+HELPER="$ROOT/image/package-version.py"
+APP_SRC="$WORK/app-src"
 BASE_URL="${BASE_URL:-https://downloads.raspberrypi.com/raspios_lite_arm64/images/raspios_lite_arm64-2026-12-18}"
 IMAGE_XZ="${IMAGE_XZ:-2026-12-18-raspios-trixie-arm64-lite.img.xz}"
 # SHA256 published next to that image on 2026-12-18.
@@ -101,11 +104,17 @@ mount --bind /dev/pts "$MNT/dev/pts"
 
 cp /usr/bin/qemu-aarch64-static "$MNT/usr/bin/qemu-aarch64-static"
 install -m 0755 "$ROOT/image/customize-chroot.sh" "$MNT/tmp/ptz-customize.sh"
-rm -rf "$MNT/tmp/ptz-src"
-mkdir -p "$MNT/tmp/ptz-src"
+rm -rf "$APP_SRC" "$MNT/tmp/ptz-src"
+mkdir -p "$APP_SRC" "$MNT/tmp/ptz-src"
 tar -C "$ROOT" \
   --exclude build --exclude dist --exclude .git --exclude .venv \
-  -cf - . | tar -C "$MNT/tmp/ptz-src" -xf -
+  -cf - . | tar -C "$APP_SRC" -xf -
+if [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  python3 "$HELPER" --root "$APP_SRC" check-release --tag "$RELEASE_TAG"
+else
+  python3 "$HELPER" --root "$APP_SRC" stamp-non-release --marker dev
+fi
+tar -C "$APP_SRC" -cf - . | tar -C "$MNT/tmp/ptz-src" -xf -
 
 # The runner's resolv.conf is often 127.0.0.53, which the chroot cannot use.
 # Restore whatever the image shipped so the Pi does not keep this resolver.

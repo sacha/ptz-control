@@ -13,6 +13,17 @@ ROOT = Path(__file__).resolve().parents[1]
 UPDATER = ROOT / "image" / "ptz-update"
 
 
+def package_version() -> str:
+    import tomllib
+
+    data = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    return str(data["project"]["version"])
+
+
+ARCHIVE_VERSION = f"v{package_version()}"
+ARCHIVE_PREFIX = f"ptz-controller-app-{ARCHIVE_VERSION}"
+
+
 def load_updater():
     loader = importlib.machinery.SourceFileLoader("ptz_update", str(UPDATER))
     spec = importlib.util.spec_from_loader(loader.name, loader)
@@ -84,16 +95,16 @@ def build_archive(tmp_path: Path) -> Path:
     dist = tmp_path / "dist"
     env = os.environ.copy()
     env["DIST"] = str(dist)
-    env["VERSION"] = "v9.9.9"
+    env["VERSION"] = ARCHIVE_VERSION
     subprocess.run(
         ["bash", str(ROOT / "image" / "build-archive.sh")],
         check=True,
         env=env,
         cwd=ROOT,
     )
-    archive = dist / "ptz-controller-app-v9.9.9.tar.gz"
+    archive = dist / f"{ARCHIVE_PREFIX}.tar.gz"
     assert archive.is_file()
-    assert (dist / "ptz-controller-app-v9.9.9.tar.gz.sha256").is_file()
+    assert (dist / f"{ARCHIVE_PREFIX}.tar.gz.sha256").is_file()
     return archive
 
 
@@ -111,15 +122,15 @@ def test_archive_contains_installer_and_not_a_disk_image(tmp_path):
     archive = build_archive(tmp_path)
     with tarfile.open(archive, "r:gz") as tar:
         names = tar.getnames()
-    assert "ptz-controller-app-v9.9.9/install.sh" in names
-    assert "ptz-controller-app-v9.9.9/image/ptz-update" in names
-    assert "ptz-controller-app-v9.9.9/src/ptz_controller/cli.py" in names
-    assert "ptz-controller-app-v9.9.9/config/config.example.yaml" in names
-    assert "ptz-controller-app-v9.9.9/docs/Visca command list 0714.xlsx" in names
+    assert f"{ARCHIVE_PREFIX}/install.sh" in names
+    assert f"{ARCHIVE_PREFIX}/image/ptz-update" in names
+    assert f"{ARCHIVE_PREFIX}/src/ptz_controller/cli.py" in names
+    assert f"{ARCHIVE_PREFIX}/config/config.example.yaml" in names
+    assert f"{ARCHIVE_PREFIX}/docs/Visca command list 0714.xlsx" in names
     wheels = [
         name
         for name in names
-        if name.startswith("ptz-controller-app-v9.9.9/ptz_controller-") and name.endswith(".whl")
+        if name.startswith(f"{ARCHIVE_PREFIX}/ptz_controller-") and name.endswith(".whl")
     ]
     assert len(wheels) == 1
     assert not any(name.endswith(".img") or name.endswith(".img.xz") for name in names)
@@ -149,7 +160,7 @@ def test_update_replaces_app_and_keeps_config(tmp_path):
     prefix = Path(env["PTZ_PREFIX"])
     assert not (prefix / "OLD").exists()
     assert (prefix / "bin" / "ptz-controller").exists()
-    assert (prefix / ".ptz-release").read_text(encoding="utf-8").strip() == "v9.9.9"
+    assert (prefix / ".ptz-release").read_text(encoding="utf-8").strip() == ARCHIVE_VERSION
     config = Path(env["PTZ_CONFIG_DIR"]) / "config.yaml"
     assert config.read_text(encoding="utf-8") == "station:\n  id: keep-me\n"
     unit = Path(env["PTZ_SYSTEMD_DIR"]) / "ptz-controller.service"
@@ -510,7 +521,7 @@ def test_update_from_source_tree_when_wheel_is_missing(tmp_path):
     assert result.returncode == 0, result.stderr
     prefix = Path(env["PTZ_PREFIX"])
     assert (prefix / "bin" / "ptz-controller").exists()
-    assert (prefix / ".ptz-release").read_text(encoding="utf-8").strip() == "v9.9.9"
+    assert (prefix / ".ptz-release").read_text(encoding="utf-8").strip() == ARCHIVE_VERSION
 
 
 def installed_package_init(prefix: Path) -> Path:
