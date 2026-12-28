@@ -131,6 +131,15 @@ Only the latest commands are kept, up to the limit below.</p>
 <code>/etc/ptz-controller/config.yaml</code>, and keeps it across reboot.
 The form is the normal editor. YAML comments are kept only when you save from
 advanced YAML mode.</p>
+<p class="backup-row">
+  <button id="backup-config" type="button">Backup configuration</button>
+  <button type="button" class="help-tip" data-help="backup_config"
+    aria-label="Help: Backup configuration" aria-expanded="false">?</button>
+  <button id="restore-config" type="button">Restore configuration</button>
+  <button type="button" class="help-tip" data-help="restore_config"
+    aria-label="Help: Restore configuration" aria-expanded="false">?</button>
+  <input id="restore-file" type="file" accept=".yaml,.yml,text/yaml,text/plain" hidden>
+</p>
 <p class="advanced-row">
   <label class="advanced-toggle"><input type="checkbox" id="advanced"> Advanced: edit YAML</label>
   <button type="button" class="help-tip" data-help="advanced"
@@ -255,6 +264,18 @@ def _handler(live: LiveState):
                     self._send(500, "text/plain; charset=utf-8", str(exc))
                     return
                 self._send(200, "text/yaml; charset=utf-8", text)
+            elif path == "/api/config/backup":
+                try:
+                    text = live.path.read_text(encoding="utf-8")
+                except OSError as exc:
+                    self._send(500, "text/plain; charset=utf-8", str(exc))
+                    return
+                self._send(
+                    200,
+                    "text/yaml; charset=utf-8",
+                    text,
+                    download="ptz-controller-config.yaml",
+                )
             elif path == "/api/config.json":
                 try:
                     mapping = load_form_config_mapping(live.path)
@@ -385,12 +406,23 @@ def _handler(live: LiveState):
                 self._send(400, "text/plain; charset=utf-8", "body must be UTF-8")
                 return None
 
-        def _send(self, status: int, content_type: str, body: str | bytes) -> None:
+        def _send(
+            self,
+            status: int,
+            content_type: str,
+            body: str | bytes,
+            download: str | None = None,
+        ) -> None:
             data = body.encode("utf-8") if isinstance(body, str) else body
             self.send_response(status)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", "no-store")
+            if download:
+                self.send_header(
+                    "Content-Disposition",
+                    f'attachment; filename="{download}"',
+                )
             self.end_headers()
             self.wfile.write(data)
 

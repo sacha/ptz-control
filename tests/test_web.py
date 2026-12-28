@@ -54,6 +54,11 @@ def test_debug_page_saves_yaml_and_center(tmp_path):
         assert serial["limit"] == 50
         assert "Advanced: edit YAML" in page
         assert "Save config" in page
+        assert "Backup configuration" in page
+        assert "Restore configuration" in page
+        assert 'id="backup-config"' in page
+        assert 'id="restore-config"' in page
+        assert 'id="restore-file"' in page
         assert 'id="config-form"' in page
         assert '"preset_save"' in page
         assert '"preset_actions": ["preset_clear", "preset_recall", "preset_store"]' in page
@@ -114,6 +119,83 @@ def test_debug_page_saves_yaml_and_center(tmp_path):
         assert "center: 400" in saved
         assert load_config(path).joystick.pan.center == 400
         assert live.get_config().joystick.pan.center == 400
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def test_config_backup_download_and_restore(tmp_path):
+    path = tmp_path / "config.yaml"
+    original = EXAMPLE.read_text(encoding="utf-8")
+    path.write_text(original, encoding="utf-8")
+    live = LiveState(load_config(path), path)
+    httpd, port = _serve(live)
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/config/backup") as response:
+            backup = response.read().decode()
+            disposition = response.headers.get("Content-Disposition", "")
+            assert response.status == 200
+            assert response.headers.get_content_type() == "text/yaml"
+        assert backup == original
+        assert "attachment" in disposition
+        assert "ptz-controller-config.yaml" in disposition
+        changed = original.replace("repeat_hz: 10", "repeat_hz: 12")
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{port}/api/config",
+            data=changed.encode(),
+            method="PUT",
+        )
+        with urllib.request.urlopen(request) as response:
+            assert response.status == 204
+        assert "repeat_hz: 12" in path.read_text(encoding="utf-8")
+        restore = urllib.request.Request(
+            f"http://127.0.0.1:{port}/api/config",
+            data=backup.encode(),
+            method="PUT",
+        )
+        with urllib.request.urlopen(restore) as response:
+            assert response.status == 204
+        assert path.read_text(encoding="utf-8") == original
+        assert load_config(path).joystick.repeat_hz == 10
+        bad = urllib.request.Request(
+            f"http://127.0.0.1:{port}/api/config",
+            data=b"joystick: [\n",
+            method="PUT",
+        )
+        try:
+            urllib.request.urlopen(bad)
+            raise AssertionError("invalid restore was accepted")
+        except urllib.error.HTTPError as exc:
+            assert exc.code == 400
+            assert exc.read().decode()
+        assert path.read_text(encoding="utf-8") == original
+        page, _css, script = _page_assets(port)
+        assert "backupConfig" in script
+        assert "restoreConfig" in script
+        assert "/api/config/backup" in script
+        assert "Backup configuration" in page
+        assert "Could not restore" in script
+        assert "msg-error" in script
+        assert "msg-error" in _css
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def test_config_backup_downloads_invalid_file(tmp_path):
+    path = tmp_path / "config.yaml"
+    original = "joystick: [\n"
+    path.write_text(original, encoding="utf-8")
+    live = LiveState(load_config(EXAMPLE), path)
+    httpd, port = _serve(live)
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/config/backup") as response:
+            backup = response.read().decode()
+            disposition = response.headers.get("Content-Disposition", "")
+            assert response.status == 200
+        assert backup == original
+        assert "attachment" in disposition
+        assert path.read_text(encoding="utf-8") == original
     finally:
         httpd.shutdown()
         httpd.server_close()
@@ -604,6 +686,8 @@ def test_debug_page_serves_favicon(tmp_path):
 
 FORM_HELP_KEYS = (
     "section_config",
+    "backup_config",
+    "restore_config",
     "advanced",
     "yaml_editor",
     "save_form",
@@ -779,6 +863,8 @@ def test_config_form_tooltips_cover_every_field_and_section(tmp_path):
         assert 'id="help-bubble"' in page
         assert 'role="tooltip"' in page
         assert 'data-help="section_config"' in page
+        assert 'data-help="backup_config"' in page
+        assert 'data-help="restore_config"' in page
         assert 'data-help="advanced"' in page
         assert 'data-help="yaml_editor"' in page
         assert 'data-help="save_form"' in page
@@ -859,6 +945,8 @@ def test_debug_page_serves_local_stylesheet_and_script_without_cdn(tmp_path):
         assert 'data-tab="config"' in page
         assert "Advanced: edit YAML" in page
         assert "Save config" in page
+        assert "Backup configuration" in page
+        assert "Restore configuration" in page
         assert 'id="yaml"' in page
     finally:
         httpd.shutdown()

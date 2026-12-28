@@ -16,11 +16,15 @@ function cell(text) {
   td.textContent = text == null ? "" : String(text);
   return td;
 }
-function setMsg(text) {
-  document.getElementById("msg").textContent = text;
+function setMsg(text, isError) {
+  const el = document.getElementById("msg");
+  el.textContent = text;
+  el.classList.toggle("msg-error", !!isError);
 }
 const HELP = {
   section_config: "This form edits every setting the service loads. Save writes /etc/ptz-controller/config.yaml. Hover or tap a question mark for that field. On a narrow screen, tap the question mark to open the note and tap elsewhere to close it.",
+  backup_config: "Downloads the config file currently on disk, including comments. Unsaved form or YAML edits are not included. Keep the downloaded file if you may need to restore this setup later.",
+  restore_config: "Uploads a YAML config from this computer, validates it, replaces the file on the Pi, and reloads the running service. The current file is overwritten. An invalid file is rejected and the current config stays in place.",
   advanced: "Opens the raw YAML for the same file. Use this to repair an invalid file, keep comments, or change a code the form shows as a plain value. Saving YAML replaces the file after validation. A later form save rewrites the YAML and drops comments.",
   yaml_editor: "This is the service YAML. Saving validates the text, replaces the file, and reloads joystick, camera, serial, station, and button settings. Comments are kept. Web bind changes still need a restart.",
   save_form: "Validates the form and writes the config file. Joystick, camera, serial, station, Companion, macro, and button changes apply in the running service. A change to web enabled, host, or port is saved and takes effect after a restart.",
@@ -1753,6 +1757,57 @@ async function saveYaml() {
     tick();
   }
 }
+async function backupConfig() {
+  try {
+    const response = await fetch("/api/config/backup");
+    if (!response.ok) {
+      setMsg(await response.text(), true);
+      return;
+    }
+    const blob = await response.blob();
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "ptz-controller-config.yaml";
+    document.body.append(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+    setMsg("Downloaded config backup");
+  } catch (err) {
+    setMsg("Could not download config backup", true);
+  }
+}
+function chooseRestoreFile() {
+  document.getElementById("restore-file").click();
+}
+async function restoreConfig(file) {
+  if (!file) return;
+  if (!window.confirm("Replace the current configuration with " + file.name + "?")) {
+    return;
+  }
+  let text;
+  try {
+    text = await file.text();
+  } catch (err) {
+    setMsg("Could not read " + file.name, true);
+    return;
+  }
+  try {
+    const response = await fetch("/api/config", {
+      method: "PUT",
+      body: text
+    });
+    setMsg(response.ok ? "Restored " + file.name : await response.text(), !response.ok);
+    if (response.ok) {
+      await loadForm();
+      await loadYaml();
+      tick();
+    }
+  } catch (err) {
+    setMsg("Could not restore " + file.name, true);
+  }
+}
 async function setCenter(axis) {
   const response = await fetch("/api/center", {
     method: "POST",
@@ -1826,6 +1881,14 @@ document.getElementById("save-form").addEventListener("click", saveForm);
 document.getElementById("reload-form").addEventListener("click", loadForm);
 document.getElementById("save-yaml").addEventListener("click", saveYaml);
 document.getElementById("reload-yaml").addEventListener("click", loadYaml);
+document.getElementById("backup-config").addEventListener("click", backupConfig);
+document.getElementById("restore-config").addEventListener("click", chooseRestoreFile);
+document.getElementById("restore-file").addEventListener("change", event => {
+  const input = event.target;
+  const file = input.files && input.files[0];
+  input.value = "";
+  restoreConfig(file);
+});
 document.getElementById("serial-limit").addEventListener("change", saveSerialLimit);
 for (const button of document.querySelectorAll("nav button.tab")) {
   button.addEventListener("click", () => showTab(button.dataset.tab));
