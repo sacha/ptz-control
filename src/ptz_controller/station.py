@@ -34,6 +34,10 @@ class SerialOwner:
         self.lock = threading.Lock()
         self._unknown: set[str] = set()
 
+    def note_station(self, station: str, now: float) -> None:
+        with self.lock:
+            self.arbiter.note_station(station, now)
+
     def handle(self, packet: MotionPacket | ActionPacket, now: float) -> bool:
         with self.lock:
             if packet.camera not in self.bank.devices:
@@ -86,12 +90,19 @@ class StickOutput:
         return self.pan == 0.0 and self.tilt == 0.0 and self.zoom == 0.0
 
     def move(self, pan: float, tilt: float, zoom: float) -> None:
-        self.pan, self.tilt, self.zoom = pan, tilt, zoom
+        self.pan, self.tilt, self.zoom = _clamp_axis(pan), _clamp_axis(tilt), _clamp_axis(zoom)
         self._send_motion(active=self._active())
 
     def stop_motion(self) -> None:
         self.pan = self.tilt = self.zoom = 0.0
         self._send_motion(active=self._lens_held())
+
+    def halt(self) -> None:
+        """Stop pan, tilt, zoom, focus, and iris on the selected camera."""
+
+        self.pan = self.tilt = self.zoom = 0.0
+        self.focus = self.iris = 0
+        self._send_motion(active=False)
 
     def repeat_stop(self) -> None:
         self._send_motion(active=self._lens_held())
@@ -145,9 +156,9 @@ class StickOutput:
                 self._seq(),
                 camera_id,
                 active,
-                pan,
-                tilt,
-                zoom,
+                _clamp_axis(pan),
+                _clamp_axis(tilt),
+                _clamp_axis(zoom),
                 focus,
                 iris,
             )
@@ -294,6 +305,8 @@ def run_station_socket(
             now = time.monotonic()
             if isinstance(message, (MotionPacket, ActionPacket)):
                 owner.handle(message, now)
+            if isinstance(message, PollPacket):
+                owner.note_station(message.station, now)
             if isinstance(message, (MotionPacket, ActionPacket, PollPacket)):
                 views = owner.lease_views(time.monotonic())
                 live.set_leases(_lease_dicts(views))
@@ -318,3 +331,7 @@ def _lease_dicts(views) -> list[dict]:
 
 def encode_command(packet: MotionPacket | ActionPacket) -> bytes:
     return encode(packet)
+
+
+def _clamp_axis(value: float) -> float:
+    return max(-1.0, min(1.0, float(value)))

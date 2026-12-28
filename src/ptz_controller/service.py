@@ -11,7 +11,7 @@ import socket
 import threading
 import time
 
-from ptz_controller.actions import Dispatcher
+from ptz_controller.actions import LENS_DIRECTION, Dispatcher
 from ptz_controller.arbiter import Arbiter
 from ptz_controller.cameras import build_cameras
 from ptz_controller.companion import CompanionClient
@@ -120,6 +120,8 @@ def serve(config_path: str, stop: threading.Event) -> None:
                 )
             except OSError as exc:
                 logger.warning("station send failed: %s", exc)
+            except ValueError as exc:
+                logger.warning("station packet rejected: %s", exc)
 
     stick = StickOutput(live, submit)
 
@@ -135,6 +137,12 @@ def serve(config_path: str, stop: threading.Event) -> None:
             except OSError as exc:
                 logger.error("config saved but control reload failed: %s", exc)
                 return
+            if not control.started:
+                try:
+                    _start_control(control, live, new_config, stop)
+                except OSError as exc:
+                    logger.error("config saved but control did not restart: %s", exc)
+                    return
             live.mark_control_started(new_config)
             logger.info("config saved; running service reloaded")
 
@@ -161,6 +169,7 @@ def serve(config_path: str, stop: threading.Event) -> None:
                 trigger = control.trigger
                 mapper = control.mapper
             if not started or trigger is None or mapper is None:
+                _retry_control(control, live, stop)
                 _sleep(0.2, stop)
                 continue
             current = live.get_config()
@@ -175,6 +184,9 @@ def serve(config_path: str, stop: threading.Event) -> None:
                 _session(device, live, stick, mapper, trigger, owner, control, stop)
             except OSError as exc:
                 logger.warning("joystick closed: %s", exc)
+                _sleep(1.0, stop)
+            except Exception:
+                logger.exception("joystick session failed")
                 _sleep(1.0, stop)
             finally:
                 try:
@@ -280,6 +292,67 @@ def _ensure_cameras(owner: SerialOwner | None) -> None:
         owner.bank.ensure_started()
 
 
+def _retry_control(
+    control: _Control,
+    live: LiveState,
+    stop: threading.Event,
+) -> None:
+    if live.config_error is not None:
+        return
+    config = live.get_config()
+    with control.lock:
+        if control.started:
+            return
+        try:
+            _start_control(control, live, config, stop)
+        except OSError as exc:
+            logger.warning("PTZ control is not running: %s", exc)
+            return
+        live.mark_control_started(config)
+        logger.info("PTZ control started")
+
+
+def _halt_session(dispatcher: Dispatcher, stick: StickOutput, control: _Control) -> None:
+    try:
+        dispatcher.cancel()
+    except Exception:
+        logger.exception("cancel on session exit failed")
+    try:
+        stick.halt()
+    except Exception:
+        logger.exception("stop on session exit failed")
+    with control.lock:
+        owner = control.owner
+    if owner is None:
+        return
+    try:
+        with owner.lock:
+            owner.bank.stop_all()
+    except Exception:
+        logger.exception("camera stop on session exit failed")
+
+
+def _sync_held_keys(device, dispatcher: Dispatcher, live: LiveState, config: AppConfig) -> None:
+    reader = getattr(device, "active_keys", None)
+    if not callable(reader):
+        return
+    try:
+        held = set(reader())
+    except OSError as exc:
+        logger.warning("could not read joystick keys: %s", exc)
+        return
+    now = time.monotonic()
+    for binding in config.buttons:
+        if binding.code is None:
+            continue
+        down = binding.code in held
+        live.set_button(binding.code, 1 if down else 0)
+        if binding.target in LENS_DIRECTION and binding.edge == "hold":
+            dispatcher.handle_key(binding.code, 1 if down else 0, now)
+        elif binding.target == "preset_save":
+            dispatcher.handle_key(binding.code, 1 if down else 0, now)
+
+
 def _udp_spec(config: AppConfig) -> tuple[str, str, int] | None:
     if config.station is None:
         return None
@@ -304,6 +377,7 @@ def _reload_control(
     if owner is None:
         return
     with owner.lock:
+        owner.bank.stop_all()
         owner.bank.close()
         owner.bank = build_cameras(config.cameras, config.serial_ports, live.serial_monitor)
         owner.bank.start()
@@ -346,105 +420,114 @@ def _session(device, live, stick, mapper, trigger, owner, control, stop) -> None
     raw = _raw_values(watched, {})
     stick_set = _StickSet()
     stick_set.sync(config, raw, watched)
+    _sync_held_keys(device, dispatcher, live, config)
     release_until = None
     last_repeat = 0.0
 
-    while not stop.is_set():
-        config = live.get_config()
-        with control.lock:
-            owner = control.owner
-            if control.trigger is not None:
-                trigger = control.trigger
-            if control.mapper is not None:
-                mapper = control.mapper
-        if live.generation != generation:
-            if (config.joystick.path, config.joystick.name_contains) != opened:
+    try:
+        while not stop.is_set():
+            config = live.get_config()
+            with control.lock:
+                started = control.started
+                owner = control.owner
+                if control.trigger is not None:
+                    trigger = control.trigger
+                if control.mapper is not None:
+                    mapper = control.mapper
+            if not started:
                 return
-            generation = live.generation
-            trigger.client = _client(config)
-            dispatcher = Dispatcher(config.buttons, stick, trigger, config.macros)
-            watched = _watch(device, config)
-            raw = _raw_values(watched, raw)
-            stick_set.sync(config, raw, watched)
-        timeout = min(0.05, 1.0 / config.joystick.repeat_hz)
-        readable, _, _ = select.select([device.fd], [], [], timeout)
-        if readable:
-            try:
-                events = list(device.read())
-            except BlockingIOError:
-                events = []
-            for event in events:
-                if event.type == ecodes.EV_ABS and event.code in raw:
-                    raw[event.code] = event.value
-                    stick_set.observe(event.code, config)
-                elif event.type == ecodes.EV_KEY:
-                    live.set_button(event.code, 0 if event.value == 0 else 1)
-                    dispatcher.handle_key(event.code, event.value, time.monotonic())
-        now = time.monotonic()
-        _ensure_cameras(owner)
-        mapper.configure(
-            AxisShape(config.joystick.pan.deadzone, config.joystick.pan.expo),
-            AxisShape(config.joystick.tilt.deadzone, config.joystick.tilt.expo),
-            AxisShape(config.joystick.zoom.deadzone, config.joystick.zoom.expo),
-            config.joystick.repeat_hz,
-        )
-        dispatcher.poll(now)
-        interval = 1.0 / config.joystick.repeat_hz
-        values = {
-            name: _drive_value(
-                getattr(config.joystick, name),
-                raw,
-                watched,
-                stick_set.use_fine,
-                config.joystick.fine_speed,
+            if live.generation != generation:
+                if (config.joystick.path, config.joystick.name_contains) != opened:
+                    return
+                generation = live.generation
+                trigger.client = _client(config)
+                dispatcher.cancel()
+                dispatcher = Dispatcher(config.buttons, stick, trigger, config.macros)
+                watched = _watch(device, config)
+                raw = _raw_values(watched, raw)
+                stick_set.sync(config, raw, watched)
+                _sync_held_keys(device, dispatcher, live, config)
+            timeout = min(0.05, 1.0 / config.joystick.repeat_hz)
+            readable, _, _ = select.select([device.fd], [], [], timeout)
+            if readable:
+                try:
+                    events = list(device.read())
+                except BlockingIOError:
+                    events = []
+                for event in events:
+                    if event.type == ecodes.EV_ABS and event.code in raw:
+                        raw[event.code] = event.value
+                        stick_set.observe(event.code, config)
+                    elif event.type == ecodes.EV_KEY:
+                        live.set_button(event.code, 0 if event.value == 0 else 1)
+                        dispatcher.handle_key(event.code, event.value, time.monotonic())
+            now = time.monotonic()
+            _ensure_cameras(owner)
+            mapper.configure(
+                AxisShape(config.joystick.pan.deadzone, config.joystick.pan.expo),
+                AxisShape(config.joystick.tilt.deadzone, config.joystick.tilt.expo),
+                AxisShape(config.joystick.zoom.deadzone, config.joystick.zoom.expo),
+                config.joystick.repeat_hz,
             )
-            for name in ("pan", "tilt", "zoom")
-        }
-        live.set_axes(
-            {name: item[0] for name, item in values.items()},
-            {
-                name: shape_axis(
-                    item[1],
-                    getattr(config.joystick, name).deadzone,
-                    getattr(config.joystick, name).expo,
+            dispatcher.poll(now)
+            interval = 1.0 / config.joystick.repeat_hz
+            values = {
+                name: _drive_value(
+                    getattr(config.joystick, name),
+                    raw,
+                    watched,
+                    stick_set.use_fine,
+                    config.joystick.fine_speed,
                 )
-                * item[3]
-                for name, item in values.items()
-            },
-            fine_raw={
-                name: _code_raw(getattr(config.joystick, name).fine_code, raw, watched)
                 for name in ("pan", "tilt", "zoom")
-            },
-            fine_active=stick_set.use_fine,
-        )
-        if any(item[2] is not None for item in values.values()):
-            emit = mapper.update(values["pan"][1], values["tilt"][1], values["zoom"][1], now)
-            if emit is not None and emit.kind == "move":
-                stick.move(
-                    emit.pan * values["pan"][3],
-                    emit.tilt * values["tilt"][3],
-                    emit.zoom * values["zoom"][3],
-                )
+            }
+            live.set_axes(
+                {name: item[0] for name, item in values.items()},
+                {
+                    name: shape_axis(
+                        item[1],
+                        getattr(config.joystick, name).deadzone,
+                        getattr(config.joystick, name).expo,
+                    )
+                    * item[3]
+                    for name, item in values.items()
+                },
+                fine_raw={
+                    name: _code_raw(getattr(config.joystick, name).fine_code, raw, watched)
+                    for name in ("pan", "tilt", "zoom")
+                },
+                fine_active=stick_set.use_fine,
+            )
+            if any(item[2] is not None for item in values.values()):
+                emit = mapper.update(values["pan"][1], values["tilt"][1], values["zoom"][1], now)
+                if emit is not None and emit.kind == "move":
+                    stick.move(
+                        emit.pan * values["pan"][3],
+                        emit.tilt * values["tilt"][3],
+                        emit.zoom * values["zoom"][3],
+                    )
+                    release_until = None
+                    last_repeat = now
+                elif emit is not None and emit.kind == "stop":
+                    stick.stop_motion()
+                    hold = config.station.hold_seconds if config.station is not None else 0.4
+                    release_until = now + hold
+                    last_repeat = now
+                elif (
+                    release_until is not None
+                    and now < release_until
+                    and now - last_repeat >= interval
+                ):
+                    stick.repeat_stop()
+                    last_repeat = now
+                elif release_until is not None and now >= release_until:
+                    release_until = None
+            if (stick.focus or stick.iris) and stick.axes_idle and (now - last_repeat) >= interval:
+                stick.refresh()
+                last_repeat = now
                 release_until = None
-                last_repeat = now
-            elif emit is not None and emit.kind == "stop":
-                stick.stop_motion()
-                hold = config.station.hold_seconds if config.station is not None else 0.4
-                release_until = now + hold
-                last_repeat = now
-            elif (
-                release_until is not None
-                and now < release_until
-                and now - last_repeat >= interval
-            ):
-                stick.repeat_stop()
-                last_repeat = now
-            elif release_until is not None and now >= release_until:
-                release_until = None
-        if (stick.focus or stick.iris) and stick.axes_idle and (now - last_repeat) >= interval:
-            stick.refresh()
-            last_repeat = now
-            release_until = None
+    finally:
+        _halt_session(dispatcher, stick, control)
 
 
 def _watch(device, config: AppConfig) -> dict:

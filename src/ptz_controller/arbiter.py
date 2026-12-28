@@ -17,6 +17,10 @@ from ptz_controller.station_proto import ActionPacket, LeaseView, MotionPacket
 
 logger = logging.getLogger(__name__)
 
+# A station that has been silent this long is treated as restarted. Polls
+# arrive about once a second, so a live station stays inside this window.
+RESTART_SILENCE_SECONDS = 2.0
+
 
 @dataclass
 class _Lease:
@@ -31,10 +35,23 @@ class Arbiter:
         self.hold_seconds = hold_seconds
         self._leases: dict[str, _Lease] = {}
         self._seq: dict[tuple[str, str], int] = {}
+        self._seen: dict[str, float] = {}
+
+    def note_station(self, station: str, now: float) -> None:
+        last = self._seen.get(station)
+        if last is not None and (now - last) >= RESTART_SILENCE_SECONDS:
+            self._forget_station(station)
+            logger.info("station %s reappeared; sequence history cleared", station)
+        self._seen[station] = now
 
     def decide(self, packet: MotionPacket | ActionPacket, now: float) -> bool:
+        self.note_station(packet.station, now)
         key = (packet.station, packet.camera)
         last = self._seq.get(key)
+        if last is not None and packet.seq == 1 and last > 1:
+            logger.info("station %s sequence restarted", packet.station)
+            self._forget_station(packet.station)
+            last = None
         if last is not None and not _newer(packet.seq, last):
             return False
         self._seq[key] = packet.seq
@@ -61,6 +78,9 @@ class Arbiter:
     def retain(self, camera_ids: set[str]) -> None:
         self._leases = {key: value for key, value in self._leases.items() if key in camera_ids}
         self._seq = {key: value for key, value in self._seq.items() if key[1] in camera_ids}
+
+    def _forget_station(self, station: str) -> None:
+        self._seq = {key: value for key, value in self._seq.items() if key[0] != station}
 
 
 def _newer(seq: int, last: int) -> bool:
