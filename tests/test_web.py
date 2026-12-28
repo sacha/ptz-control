@@ -175,6 +175,8 @@ def test_config_backup_download_and_restore(tmp_path):
         assert "/api/config/backup" in script
         assert "Backup configuration" in page
         assert "Could not restore" in script
+        assert "msg-error" in script
+        assert "msg-error" in _css
     finally:
         httpd.shutdown()
         httpd.server_close()

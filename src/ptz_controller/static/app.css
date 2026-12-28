@@ -438,6 +438,10 @@ body.binding-dragging .drag-handle { cursor: grabbing; }
   font-weight: 600;
 }
 
+#msg.msg-error {
+  color: var(--danger);
+}
+
 .form-actions {
   display: flex;
   flex-wrap: wrap;

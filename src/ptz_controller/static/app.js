@@ -16,8 +16,10 @@ function cell(text) {
   td.textContent = text == null ? "" : String(text);
   return td;
 }
-function setMsg(text) {
-  document.getElementById("msg").textContent = text;
+function setMsg(text, isError) {
+  const el = document.getElementById("msg");
+  el.textContent = text;
+  el.classList.toggle("msg-error", !!isError);
 }
 const HELP = {
   section_config: "This form edits every setting the service loads. Save writes /etc/ptz-controller/config.yaml. Hover or tap a question mark for that field. On a narrow screen, tap the question mark to open the note and tap elsewhere to close it.",
@@ -1759,7 +1761,7 @@ async function backupConfig() {
   try {
     const response = await fetch("/api/config/backup");
     if (!response.ok) {
-      setMsg(await response.text());
+      setMsg(await response.text(), true);
       return;
     }
     const blob = await response.blob();
@@ -1773,7 +1775,7 @@ async function backupConfig() {
     URL.revokeObjectURL(url);
     setMsg("Downloaded config backup");
   } catch (err) {
-    setMsg("Could not download config backup");
+    setMsg("Could not download config backup", true);
   }
 }
 function chooseRestoreFile() {
@@ -1788,7 +1790,7 @@ async function restoreConfig(file) {
   try {
     text = await file.text();
   } catch (err) {
-    setMsg("Could not read " + file.name);
+    setMsg("Could not read " + file.name, true);
     return;
   }
   try {
@@ -1796,14 +1798,14 @@ async function restoreConfig(file) {
       method: "PUT",
       body: text
     });
-    setMsg(response.ok ? "Restored " + file.name : await response.text());
+    setMsg(response.ok ? "Restored " + file.name : await response.text(), !response.ok);
     if (response.ok) {
       await loadForm();
       await loadYaml();
       tick();
     }
   } catch (err) {
-    setMsg("Could not restore " + file.name);
+    setMsg("Could not restore " + file.name, true);
   }
 }
 async function setCenter(axis) {
