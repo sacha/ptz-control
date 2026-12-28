@@ -555,9 +555,10 @@ def test_failed_bind_reload_recovers_without_another_save(tmp_path, monkeypatch)
             lambda: _state(web_port)["control_enabled"] is True,
             message="control did not start",
         )
-        probe.sendto(encode_poll("pi-2", 0), ("127.0.0.1", udp_port))
-        data, _addr = probe.recvfrom(2048)
-        assert data.startswith(b"PTZ1")
+        _wait_until(
+            lambda: _probe_owner(probe, udp_port),
+            message="serial owner did not answer a poll",
+        )
         mapping = json.loads(
             urllib.request.urlopen(f"http://127.0.0.1:{web_port}/api/config.json").read()
         )

@@ -35,6 +35,8 @@ class ConfigError(Exception):
 
 # Default fine-stick multiplier. 0.5 is half of coarse at the same deflection.
 FINE_SPEED = 0.5
+# Upper bound so the joystick session cannot poll with a near-zero select timeout.
+MAX_REPEAT_HZ = 100.0
 
 
 @dataclass(frozen=True)
@@ -355,12 +357,18 @@ def _joystick(raw: object) -> JoystickConfig:
         "joystick",
     )
     repeat = data.get("repeat_hz", 10)
-    if isinstance(repeat, bool) or not isinstance(repeat, (int, float)) or repeat <= 0:
+    if isinstance(repeat, bool) or not isinstance(repeat, (int, float)):
         raise ConfigError("joystick.repeat_hz must be a positive number")
+    repeat_hz = float(repeat)
+    if not math.isfinite(repeat_hz) or repeat_hz <= 0 or repeat_hz > MAX_REPEAT_HZ:
+        raise ConfigError(
+            "joystick.repeat_hz must be a finite number greater than 0 "
+            f"and at most {MAX_REPEAT_HZ:g}"
+        )
     joystick = JoystickConfig(
         name_contains=str(data.get("name_contains") or ""),
         path=_optional_str(data.get("path"), "joystick.path"),
-        repeat_hz=float(repeat),
+        repeat_hz=repeat_hz,
         pan=_axis(data.get("pan"), "joystick.pan"),
         tilt=_axis(data.get("tilt"), "joystick.tilt"),
         zoom=_axis(data.get("zoom"), "joystick.zoom"),

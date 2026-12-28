@@ -91,7 +91,7 @@ See `config/config.example.yaml` for the file the image installs. Top-level keys
 | --- | --- |
 | `joystick.name_contains` | Case-insensitive substring of the evdev name. |
 | `joystick.path` | Evdev path. Wins over the name match. |
-| `joystick.repeat_hz` | Repeat rate for held stick motion and held iris/focus. |
+| `joystick.repeat_hz` | Repeat rate for held stick motion and held iris/focus. Must be a finite number greater than 0 and at most 100. Default 10. |
 | `joystick.fine_speed` | Decimal multiplier for pan, tilt, and zoom fine axes. `0.5` is half of coarse. Must be a positive number. Default `0.5`. A file that omits it still loads. |
 | `joystick.pan` / `tilt` / `zoom` | `code` (coarse), `fine_code`, `invert`, `center`, `deadzone`, `expo`. `code: null` disables the coarse axis. `fine_code: null` disables the fine axis. Fine motion uses `joystick.fine_speed`. `center: null` uses the kernel midpoint. A config that only sets `code` still loads. |
 | `serial[]` | USB serial `port` and `baud`. Baud is set once per port. Cameras that share the port use that rate. |
