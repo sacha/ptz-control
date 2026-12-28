@@ -1,3 +1,4 @@
+import hashlib
 import importlib.machinery
 import importlib.util
 import json
@@ -115,6 +116,12 @@ def test_archive_contains_installer_and_not_a_disk_image(tmp_path):
     assert "ptz-controller-app-v9.9.9/src/ptz_controller/cli.py" in names
     assert "ptz-controller-app-v9.9.9/config/config.example.yaml" in names
     assert "ptz-controller-app-v9.9.9/docs/Visca command list 0714.xlsx" in names
+    wheels = [
+        name
+        for name in names
+        if name.startswith("ptz-controller-app-v9.9.9/ptz_controller-") and name.endswith(".whl")
+    ]
+    assert len(wheels) == 1
     assert not any(name.endswith(".img") or name.endswith(".img.xz") for name in names)
 
 
@@ -470,6 +477,213 @@ def test_interrupt_after_swap_restores_previous_install(tmp_path):
     assert not (prefix / "bin" / "python").exists() or (prefix / "bin" / "ptz-controller").exists()
     assert Path(env["PTZ_SYSTEMCTL_STATE"]).is_file()
     assert not Path(env["PTZ_PREVIOUS"]).exists()
+
+
+def extract_archive(archive: Path, destination: Path) -> Path:
+    destination.mkdir(parents=True, exist_ok=True)
+    with tarfile.open(archive, "r:gz") as tar:
+        tar.extractall(destination, filter="data")
+    children = [path for path in destination.iterdir() if path.is_dir()]
+    assert len(children) == 1
+    return children[0]
+
+
+def test_archive_checksum_covers_the_wheel(tmp_path):
+    archive = build_archive(tmp_path)
+    sidecar = Path(str(archive) + ".sha256")
+    digest = sidecar.read_text(encoding="utf-8").split()[0]
+    assert hashlib.sha256(archive.read_bytes()).hexdigest() == digest
+    source = extract_archive(archive, tmp_path / "extract")
+    wheels = list(source.glob("ptz_controller-*.whl"))
+    assert len(wheels) == 1
+
+
+def test_update_from_source_tree_when_wheel_is_missing(tmp_path):
+    archive = build_archive(tmp_path)
+    source = extract_archive(archive, tmp_path / "extract")
+    for wheel in source.glob("ptz_controller-*.whl"):
+        wheel.unlink()
+    systemctl = tmp_path / "systemctl"
+    write_systemctl(systemctl)
+    env = base_env(tmp_path, systemctl)
+    result = run_update(env, "--from-dir", str(source))
+    assert result.returncode == 0, result.stderr
+    prefix = Path(env["PTZ_PREFIX"])
+    assert (prefix / "bin" / "ptz-controller").exists()
+    assert (prefix / ".ptz-release").read_text(encoding="utf-8").strip() == "v9.9.9"
+
+
+def test_second_update_still_installs_the_package(tmp_path):
+    archive = build_archive(tmp_path)
+    systemctl = tmp_path / "systemctl"
+    write_systemctl(systemctl)
+    env = base_env(tmp_path, systemctl)
+    first = run_update(env, "--archive", str(archive))
+    assert first.returncode == 0, first.stderr
+    second = run_update(env, "--archive", str(archive))
+    assert second.returncode == 0, second.stderr
+    assert "installing application" in second.stderr
+    assert "running smoke check" in second.stderr
+
+
+def test_smoke_is_one_process_that_imports_the_application(monkeypatch):
+    updater = load_updater()
+    calls: list[list[str]] = []
+
+    def fake_run(command, *, check=True, capture=True):
+        calls.append(command)
+
+        class Result:
+            returncode = 0
+            stdout = ""
+            stderr = ""
+
+        return Result()
+
+    monkeypatch.setattr(updater, "run", fake_run)
+    layout = updater.Layout()
+    venv = Path("/tmp/ptz-smoke-venv")
+    assert updater.smoke(layout, check=False, venv=venv) == 0
+    assert len(calls) == 1
+    command = calls[0]
+    assert command[0] == str(venv / "bin" / "python")
+    assert command[1] == "-c"
+    imported = command[2]
+    assert "evdev" in imported
+    assert "serial" in imported
+    assert "yaml" in imported
+    assert "ptz_controller.cli" in imported or "ptz_controller.service" in imported
+    assert "--help" not in command
+    assert "--version" not in imported
+
+
+def test_success_path_smokes_once(monkeypatch, tmp_path):
+    updater = load_updater()
+    smokes = {"count": 0}
+
+    def fake_smoke(layout, *, check=True, venv=None):
+        smokes["count"] += 1
+        return 0
+
+    monkeypatch.setattr(updater, "smoke", fake_smoke)
+    monkeypatch.setattr(updater, "install_package", lambda venv, source: None)
+    monkeypatch.setattr(updater, "venv_is_valid", lambda path: False)
+    monkeypatch.setattr(updater, "discard_staging", lambda layout: None)
+    monkeypatch.setattr(updater, "maybe_interrupt", lambda point: None)
+
+    def fake_run(command, *, check=True, capture=True):
+        class Result:
+            returncode = 0
+            stdout = ""
+            stderr = ""
+
+        return Result()
+
+    monkeypatch.setattr(updater, "run", fake_run)
+    monkeypatch.setenv("PTZ_PREFIX", str(tmp_path / "opt" / "ptz-controller"))
+    monkeypatch.setenv("PTZ_STAGING", str(tmp_path / "opt" / "ptz-controller.next"))
+    layout = updater.Layout()
+    source = tmp_path / "src"
+    source.mkdir()
+    updater.prepare_staging(layout, source)
+    assert smokes["count"] == 1
+
+
+def test_dependency_fallback_smokes_again(monkeypatch, tmp_path):
+    updater = load_updater()
+    smokes = {"count": 0}
+    installs = {"deps": 0}
+
+    def fake_smoke(layout, *, check=True, venv=None):
+        smokes["count"] += 1
+        return 0 if smokes["count"] > 1 else 1
+
+    def fake_run(command, *, check=True, capture=True):
+        if command[1:4] == ["-m", "pip", "install"] and "--no-deps" not in command:
+            installs["deps"] += 1
+
+        class Result:
+            returncode = 0
+            stdout = ""
+            stderr = ""
+
+        return Result()
+
+    monkeypatch.setattr(updater, "smoke", fake_smoke)
+    monkeypatch.setattr(updater, "install_package", lambda venv, source: None)
+    monkeypatch.setattr(updater, "venv_is_valid", lambda path: False)
+    monkeypatch.setattr(updater, "discard_staging", lambda layout: None)
+    monkeypatch.setattr(updater, "maybe_interrupt", lambda point: None)
+    monkeypatch.setattr(updater, "run", fake_run)
+    monkeypatch.setenv("PTZ_PREFIX", str(tmp_path / "opt" / "ptz-controller"))
+    monkeypatch.setenv("PTZ_STAGING", str(tmp_path / "opt" / "ptz-controller.next"))
+    layout = updater.Layout()
+    source = tmp_path / "src"
+    source.mkdir()
+    updater.prepare_staging(layout, source)
+    assert smokes["count"] == 2
+    assert installs["deps"] == 1
+
+
+def test_wheel_install_uses_no_deps_and_no_index(monkeypatch, tmp_path):
+    updater = load_updater()
+    commands: list[list[str]] = []
+
+    def fake_run(command, *, check=True, capture=True):
+        commands.append(command)
+
+        class Result:
+            returncode = 0
+            stdout = ""
+            stderr = ""
+
+        return Result()
+
+    monkeypatch.setattr(updater, "run", fake_run)
+    source = tmp_path / "archive"
+    source.mkdir()
+    wheel = source / "ptz_controller-0.1.0-py3-none-any.whl"
+    wheel.write_bytes(b"wheel")
+    venv = tmp_path / "venv"
+    (venv / "bin").mkdir(parents=True)
+    updater.install_package(venv, source)
+    pip_commands = [command for command in commands if command[1:3] == ["-m", "pip"]]
+    assert len(pip_commands) == 1
+    command = pip_commands[0]
+    assert "--no-deps" in command
+    assert "--no-index" in command
+    assert str(wheel) in command
+    assert "--no-build-isolation" not in command
+
+
+def test_missing_wheel_installs_from_the_source_tree(monkeypatch, tmp_path):
+    updater = load_updater()
+    commands: list[list[str]] = []
+
+    def fake_run(command, *, check=True, capture=True):
+        commands.append(command)
+
+        class Result:
+            returncode = 0
+            stdout = ""
+            stderr = ""
+
+        return Result()
+
+    monkeypatch.setattr(updater, "run", fake_run)
+    source = tmp_path / "archive"
+    source.mkdir()
+    (source / "pyproject.toml").write_text("[project]\nname='ptz-controller'\n", encoding="utf-8")
+    venv = tmp_path / "venv"
+    (venv / "bin").mkdir(parents=True)
+    updater.install_package(venv, source)
+    pip_commands = [command for command in commands if command[1:3] == ["-m", "pip"]]
+    assert pip_commands
+    command = pip_commands[-1]
+    assert "--no-deps" in command
+    assert "--no-build-isolation" in command
+    assert str(source) in command
+    assert "--no-index" not in command
 
 
 def test_interrupt_does_not_leave_venv_without_binary(tmp_path):
