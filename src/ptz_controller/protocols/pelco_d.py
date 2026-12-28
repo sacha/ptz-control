@@ -238,14 +238,8 @@ class PelcoD:
         frames: list[bytes] = []
         if zoom_dir and zoom_speed != self._zoom_speed:
             frames.append(build_frame(self.address, 0x00, SET_ZOOM_SPEED, 0x00, zoom_speed))
-            self._zoom_speed = zoom_speed
         if motion.focus and not self._focus_down:
             frames.append(build_frame(self.address, 0x00, SET_FOCUS_SPEED, 0x00, self.focus_speed))
-            self._focus_down = True
-        if not motion.focus:
-            self._focus_down = False
-        if not zoom_dir:
-            self._zoom_speed = None
 
         if active:
             frames.append(
@@ -257,15 +251,29 @@ class PelcoD:
                     tilt_speed if tilt_dir else 0,
                 )
             )
-            self._active = True
         elif self._active or stop_axes:
             frames.append(build_frame(self.address, 0x00, 0x00, 0x00, 0x00))
-            self._active = False
         return frames
 
     def apply(self, motion: Motion, *, stop_axes: bool = False) -> None:
         for frame in self.frames_for(motion, stop_axes=stop_axes):
             self._emit(frame)
+        self._remember_motion(motion, stop_axes=stop_axes)
+
+    def _remember_motion(self, motion: Motion, *, stop_axes: bool) -> None:
+        _zoom_dir, zoom_speed = _speed(motion.zoom, self.zoom_speed_max)
+        pan_dir, _pan_speed = _speed(motion.pan, self.pan_speed_max)
+        tilt_dir, _tilt_speed = _speed(motion.tilt, self.tilt_speed_max)
+        active = bool(motion.iris or motion.focus or pan_dir or tilt_dir or _zoom_dir)
+        if _zoom_dir:
+            self._zoom_speed = zoom_speed
+        else:
+            self._zoom_speed = None
+        self._focus_down = bool(motion.focus)
+        if active:
+            self._active = True
+        elif self._active or stop_axes:
+            self._active = False
 
     def _extended(self, cmd2: int, data2: int, data1: int = 0) -> None:
         self._emit(build_frame(self.address, 0x00, cmd2, data1, data2))

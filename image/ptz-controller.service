@@ -1,7 +1,7 @@
 [Unit]
 Description=PTZ joystick controller
-After=local-fs.target ptz-firstboot.service
-Wants=ptz-firstboot.service
+After=local-fs.target network-online.target ptz-firstboot.service
+Wants=ptz-firstboot.service network-online.target
 
 [Service]
 Type=simple

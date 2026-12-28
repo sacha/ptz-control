@@ -136,6 +136,8 @@ class Dispatcher:
         self._save_held: set[int] = set()
         self._step_motion: tuple[float, float, float] | None = None
         self._macro_pulses: list[_MacroPulse] = []
+        self._lens_held: dict[int, tuple[str, int]] = {}
+        self._macro_runs: list[_MacroRun] = []
 
     def handle_key(self, code: int, value: int, now: float) -> None:
         # 2 is the kernel auto-repeat. A PTZ binding wants the real edges.
@@ -162,20 +164,22 @@ class Dispatcher:
                 self._run_macro(binding.target, now)
             return
         if binding.target in LENS_DIRECTION:
-            self._lens_edge(binding, value, now)
+            self._lens_edge(binding, code, value, now)
             return
         if binding.target in STEP_DIRECTION:
             self._step_edge(binding, value, now)
             return
         if binding.target in MODIFIER_PTZ:
-            self._modifier_edge(code, value)
+            self._modifier_edge(binding, code, value)
             return
         if value == 1 and binding.edge in {"press", "down"}:
             self._discrete(binding)
         elif value == 0 and binding.edge == "up":
             self._discrete(binding)
 
-    def _modifier_edge(self, code: int, value: int) -> None:
+    def _modifier_edge(self, binding: ButtonBinding, code: int, value: int) -> None:
+        if binding.edge != "hold":
+            return
         if value == 1:
             self._save_held.add(code)
         elif value == 0:
@@ -187,7 +191,7 @@ class Dispatcher:
             if due <= now:
                 if binding.target in LENS_DIRECTION:
                     axis, _direction = LENS_DIRECTION[binding.target]
-                    self._set_lens(axis, 0)
+                    self._set_lens(axis, self._held_lens_direction(axis))
                 elif binding.target in STEP_DIRECTION:
                     self._finish_step()
             else:
@@ -203,17 +207,17 @@ class Dispatcher:
                 )
             else:
                 held.append(pulse)
-                if pulse.pan or pulse.tilt or pulse.zoom:
-                    self._hub.motion_on_camera(
-                        pulse.camera,
-                        pulse.pan,
-                        pulse.tilt,
-                        pulse.zoom,
-                        pulse.focus,
-                        pulse.iris,
-                        active=True,
-                    )
+                self._hub.motion_on_camera(
+                    pulse.camera,
+                    pulse.pan,
+                    pulse.tilt,
+                    pulse.zoom,
+                    pulse.focus,
+                    pulse.iris,
+                    active=True,
+                )
         self._macro_pulses = held
+        self._advance_macros(now)
 
     def cancel(self) -> None:
         """Finish in-flight lens, step, and macro pulses so their stops still go out."""
@@ -229,6 +233,10 @@ class Dispatcher:
         for pulse in self._macro_pulses:
             self._hub.motion_on_camera(pulse.camera, 0.0, 0.0, 0.0, 0, 0, active=False)
         self._macro_pulses = []
+        self._macro_runs = []
+        for axis in {axis for axis, _direction in self._lens_held.values()}:
+            self._set_lens(axis, 0)
+        self._lens_held.clear()
 
     def _companion_edge(self, binding: ButtonBinding, value: int) -> None:
         if binding.edge == "hold":
@@ -242,14 +250,26 @@ class Dispatcher:
         elif binding.edge == "up" and value == 0:
             self._companion.trigger(binding.target)
 
-    def _lens_edge(self, binding: ButtonBinding, value: int, now: float) -> None:
+    def _lens_edge(self, binding: ButtonBinding, code: int, value: int, now: float) -> None:
         axis, direction = LENS_DIRECTION[binding.target]
         if binding.edge == "hold":
-            self._set_lens(axis, direction if value == 1 else 0)
+            if value == 1:
+                self._lens_held[code] = (axis, direction)
+                self._set_lens(axis, direction)
+            elif value == 0:
+                self._lens_held.pop(code, None)
+                self._set_lens(axis, self._held_lens_direction(axis))
             return
         if binding.edge == "press" and value == 1 and binding.pulse_ms:
             self._set_lens(axis, direction)
             self._pulses.append((now + binding.pulse_ms / 1000.0, binding))
+
+    def _held_lens_direction(self, axis: str) -> int:
+        direction = 0
+        for held_axis, held_direction in self._lens_held.values():
+            if held_axis == axis:
+                direction = held_direction
+        return direction
 
     def _set_lens(self, axis: str, direction: int) -> None:
         if axis == "iris":
@@ -349,30 +369,47 @@ class Dispatcher:
             logger.error("unknown macro %s", name)
             return
         logger.info("macro name=%s steps=%s", name, len(macro.steps))
-        for step in macro.steps:
-            self._run_macro_step(step, now)
+        self._macro_runs.append(_MacroRun(list(macro.steps), 0, None))
+        self._advance_macros(now)
 
-    def _run_macro_step(self, step: MacroStep, now: float) -> None:
+    def _advance_macros(self, now: float) -> None:
+        while self._macro_runs:
+            run = self._macro_runs[0]
+            if run.wait_until is not None and now < run.wait_until:
+                return
+            run.wait_until = None
+            if run.index >= len(run.steps):
+                self._macro_runs.pop(0)
+                continue
+            step = run.steps[run.index]
+            run.index += 1
+            wait_until = self._run_macro_step(step, now)
+            if wait_until is not None:
+                run.wait_until = wait_until
+                return
+
+    def _run_macro_step(self, step: MacroStep, now: float) -> float | None:
         name = step.target
         camera = step.camera
         hub = self._hub
         if name == "select_camera":
             hub.select_camera(camera)
-            return
+            return None
         if name in LENS_DIRECTION:
             axis, direction = LENS_DIRECTION[name]
             focus = direction if axis == "focus" else 0
             iris = direction if axis == "iris" else 0
             hub.motion_on_camera(camera, 0.0, 0.0, 0.0, focus, iris, active=True)
             pulse_ms = step.pulse_ms if step.pulse_ms is not None else DEFAULT_STEP_PULSE_MS
+            due = now + pulse_ms / 1000.0
             self._replace_macro_pulse(
-                _MacroPulse(now + pulse_ms / 1000.0, camera, 0.0, 0.0, 0.0, focus, iris)
+                _MacroPulse(due, camera, 0.0, 0.0, 0.0, focus, iris)
             )
-            return
+            return due
         if name in STEP_DIRECTION:
             if step.step is None:
                 logger.error("macro step %s on %s is missing step", name, camera)
-                return
+                return None
             axis, direction = STEP_DIRECTION[name]
             amount = float(step.step) * direction
             pan = amount if axis == "pan" else 0.0
@@ -380,10 +417,11 @@ class Dispatcher:
             zoom = amount if axis == "zoom" else 0.0
             hub.motion_on_camera(camera, pan, tilt, zoom, 0, 0, active=True)
             pulse_ms = step.pulse_ms if step.pulse_ms is not None else DEFAULT_STEP_PULSE_MS
+            due = now + pulse_ms / 1000.0
             self._replace_macro_pulse(
-                _MacroPulse(now + pulse_ms / 1000.0, camera, pan, tilt, zoom, 0, 0)
+                _MacroPulse(due, camera, pan, tilt, zoom, 0, 0)
             )
-            return
+            return due
         if name == "preset_store":
             hub.action_on_camera(camera, "preset_store", step.preset or 0)
         elif name == "preset_recall":
@@ -423,7 +461,21 @@ class Dispatcher:
             hub.action_on_camera(camera, "home", 0)
         else:
             logger.error("unknown macro action %s", step.action)
+        return None
 
     def _replace_macro_pulse(self, pulse: _MacroPulse) -> None:
-        self._macro_pulses = [item for item in self._macro_pulses if item.camera != pulse.camera]
+        kept: list[_MacroPulse] = []
+        for item in self._macro_pulses:
+            if item.camera == pulse.camera:
+                self._hub.motion_on_camera(item.camera, 0.0, 0.0, 0.0, 0, 0, active=False)
+            else:
+                kept.append(item)
+        self._macro_pulses = kept
         self._macro_pulses.append(pulse)
+
+
+@dataclass
+class _MacroRun:
+    steps: list[MacroStep]
+    index: int
+    wait_until: float | None

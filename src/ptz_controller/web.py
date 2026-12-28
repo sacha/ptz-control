@@ -18,6 +18,7 @@ from ptz_controller.config import (
     load_form_config_mapping,
     save_config_mapping,
     save_config_text,
+    save_serial_limit,
     update_axis_center,
 )
 from ptz_controller.joystick import configured_joystick_is_panel, joystick_choices
@@ -330,6 +331,27 @@ def _handler(live: LiveState):
                     return
                 try:
                     config = save_config_text(live.path, text)
+                except ConfigError as exc:
+                    self._send(400, "text/plain; charset=utf-8", str(exc))
+                    return
+                except OSError as exc:
+                    self._send(500, "text/plain; charset=utf-8", str(exc))
+                    return
+                _apply_saved(live, config)
+                self._send(204, "text/plain; charset=utf-8", "")
+                return
+            if path == "/api/serial-limit":
+                raw = self._read(4096)
+                if raw is None:
+                    return
+                try:
+                    payload = json.loads(raw)
+                    limit = payload["serial_limit"]
+                except (json.JSONDecodeError, KeyError, TypeError):
+                    self._send(400, "text/plain; charset=utf-8", "expected JSON with serial_limit")
+                    return
+                try:
+                    config = save_serial_limit(live.path, limit)
                 except ConfigError as exc:
                     self._send(400, "text/plain; charset=utf-8", str(exc))
                     return

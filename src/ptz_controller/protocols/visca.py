@@ -132,6 +132,7 @@ class ViscaSession:
         self.profile = profile
         self._axes = False
         self._zoom = False
+        self._zoom_unknown = True
         self._focus = 0
         self._iris = 0
         self._menu_on = False
@@ -157,9 +158,11 @@ class ViscaSession:
         if motion.zoom != 0.0:
             commands.append(zoom(self.address, motion.zoom, self.zoom_speed_max))
             self._zoom = True
-        elif self._zoom or stop_axes:
+            self._zoom_unknown = False
+        elif self._zoom or (stop_axes and self._zoom_unknown):
             commands.append(_terminated(self.address, self.profile.zoom_stop))
             self._zoom = False
+            self._zoom_unknown = False
 
         if motion.focus != 0:
             commands.append(focus_drive(self.address, motion.focus, self.profile))

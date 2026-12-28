@@ -118,8 +118,8 @@ PTZ actions:
 
 | Action | Behavior |
 | --- | --- |
-| `preset_recall`, `preset_store`, `preset_clear` | Require `preset`. Pelco-D and Pelco-P use 1..255. VISCA sends the byte as given, 0..127. |
-| `preset_save` | Modifier only. Does not take `preset`. While held, a `preset_recall` press stores that same preset through the existing store path. Press or release of the save button sends no camera command. |
+| `preset_recall`, `preset_store`, `preset_clear` | Require `preset`. Pelco-D and Pelco-P use 1..255. Generic VISCA uses 0..127. Astra P1 uses 0..254. |
+| `preset_save` | Modifier only. Needs `edge: hold`. Does not take `preset`. While held, a `preset_recall` press stores that same preset through the existing store path. Press or release of the save button sends no camera command. |
 | `wb_auto` | Auto white balance. |
 | `wb_one_push` | VISCA only. Pelco-D and Pelco-P have no standard one-push trigger, so nothing is sent. |
 | `iris_open`, `iris_close`, `focus_far`, `focus_near` | `edge: hold`, or `edge: press` with `pulse_ms`. Stop is sent on release or when the pulse ends. |
@@ -157,7 +157,7 @@ Arbitration is per camera:
 - A packet is active when the shaped stick is outside center, a lens button is held, or it is a button action (preset, white balance, menu, home, and the other one-shots).
 - The active station becomes the owner and holds the camera for `hold_seconds`.
 - Centered packets from that station still apply during the hold, which is how the stop is delivered. They do not extend the hold.
-- After the hold, centered packets are ignored. A resting stick cannot cancel the station that is still moving.
+- After the hold, centered packets from the station that still owns the camera still apply, so a late stop lands. A resting stick from any other station is ignored and cannot cancel the station that is still moving.
 - Another station's active packet takes the camera immediately.
 
 Selecting a camera is local. The next packet from that station names the new camera id. If the stick was moving, the station sends one stop for the camera it left.
@@ -420,6 +420,8 @@ A local archive works without GitHub:
 
 ```bash
 sudo ptz-update --archive ptz-controller-app-v0.2.0.tar.gz
+
+The archive needs its `.sha256` sidecar next to it. `ptz-update --archive` refuses a local archive that has no checksum file.
 ```
 
 ### Flash

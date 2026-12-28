@@ -510,7 +510,7 @@ def download_release_archive(layout: Layout, version: str | None, work: Path) ->
 def verify_local_archive(archive: Path) -> None:
     sidecar = Path(str(archive) + ".sha256")
     if not sidecar.is_file():
-        return
+        raise UpdateError(f"missing SHA256 sidecar for {archive.name}")
     expected = parse_sha256(sidecar.read_text(encoding="utf-8"), archive.name)
     actual = file_sha256(archive)
     if actual != expected:

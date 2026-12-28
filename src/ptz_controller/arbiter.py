@@ -38,6 +38,7 @@ class Arbiter:
         self._seen: dict[str, float] = {}
 
     def note_station(self, station: str, now: float) -> None:
+        self._prune_silent(now)
         last = self._seen.get(station)
         if last is not None and (now - last) >= RESTART_SILENCE_SECONDS:
             self._forget_station(station)
@@ -78,6 +79,16 @@ class Arbiter:
     def retain(self, camera_ids: set[str]) -> None:
         self._leases = {key: value for key, value in self._leases.items() if key in camera_ids}
         self._seq = {key: value for key, value in self._seq.items() if key[1] in camera_ids}
+
+    def _prune_silent(self, now: float) -> None:
+        stale = [
+            station
+            for station, seen in self._seen.items()
+            if (now - seen) >= RESTART_SILENCE_SECONDS
+        ]
+        for station in stale:
+            self._forget_station(station)
+            self._seen.pop(station, None)
 
     def _forget_station(self, station: str) -> None:
         self._seq = {key: value for key, value in self._seq.items() if key[0] != station}

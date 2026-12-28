@@ -27,35 +27,37 @@ class CameraBank:
         self._lock = threading.Lock()
         self._closed = False
         self._retry_logged: set[str] = set()
+        self._pending_actions: dict[str, list[tuple[str, int]]] = {}
 
     def start(self) -> None:
         with self._lock:
             if self._closed:
                 return
             self._start_devices()
+        self._flush_pending()
 
     def ensure_started(self) -> None:
         now = time.monotonic()
-        if now - self._last_ensure < 2.0:
-            return
-        with self._lock:
-            if self._closed:
-                return
-            now = time.monotonic()
-            if now - self._last_ensure < 2.0:
-                return
-            self._last_ensure = now
-            for name, device in self.devices.items():
-                if getattr(device, "ready", True):
-                    continue
-                try:
-                    device.start()
-                except Exception:
-                    if name not in self._retry_logged:
-                        logger.exception("camera retry failed id=%s", name)
-                        self._retry_logged.add(name)
-                    continue
-                self._retry_logged.discard(name)
+        retry = now - self._last_ensure >= 2.0
+        if retry:
+            with self._lock:
+                if self._closed:
+                    return
+                now = time.monotonic()
+                if now - self._last_ensure >= 2.0:
+                    self._last_ensure = now
+                    for name, device in self.devices.items():
+                        if getattr(device, "ready", True):
+                            continue
+                        try:
+                            device.start()
+                        except Exception:
+                            if name not in self._retry_logged:
+                                logger.exception("camera retry failed id=%s", name)
+                                self._retry_logged.add(name)
+                            continue
+                        self._retry_logged.discard(name)
+        self._flush_pending()
 
     def close(self) -> None:
         with self._lock:
@@ -101,11 +103,45 @@ class CameraBank:
     def apply_action(self, camera_id: str, action: str, arg: int) -> None:
         device = self._ready(camera_id)
         if device is None:
+            if camera_id in self.devices:
+                with self._lock:
+                    queued = self._pending_actions.setdefault(camera_id, [])
+                    if len(queued) < 16:
+                        queued.append((action, arg))
+                        logger.warning(
+                            "camera %s is not ready; queued action %s", camera_id, action
+                        )
             return
         try:
             _dispatch_action(device, action, arg)
         except Exception:
             logger.exception("camera action failed id=%s action=%s", camera_id, action)
+
+    def _flush_pending(self) -> None:
+        with self._lock:
+            if self._closed:
+                return
+            pending = self._pending_actions
+            self._pending_actions = {}
+        leftover: dict[str, list[tuple[str, int]]] = {}
+        for camera_id, actions in pending.items():
+            device = self._ready(camera_id)
+            if device is None:
+                leftover[camera_id] = actions
+                continue
+            for action, arg in actions:
+                try:
+                    _dispatch_action(device, action, arg)
+                except Exception:
+                    logger.exception(
+                        "camera action failed id=%s action=%s", camera_id, action
+                    )
+        if leftover:
+            with self._lock:
+                for camera_id, actions in leftover.items():
+                    queued = self._pending_actions.setdefault(camera_id, [])
+                    queued.extend(actions)
+                    self._pending_actions[camera_id] = queued[:16]
 
     def _ready(self, camera_id: str) -> CameraControl | None:
         device = self.devices.get(camera_id)

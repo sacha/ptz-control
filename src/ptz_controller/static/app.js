@@ -98,7 +98,7 @@ const HELP = {
   macro_delete: "Removes this macro from the form. A button that still names it will fail validation until you change that binding.",
   macro_step_camera: "Camera this step sends to. Serial cameras (Pelco-D, Pelco-P, VISCA serial) and VISCA-over-IP cameras both work. The selected camera does not change unless the step is select_camera.",
   macro_step_action: "Existing PTZ action for this step. Preset recall, store, and clear need preset. Lens actions need pulse ms. Pan, tilt, and zoom steps need step. preset_save cannot run inside a macro.",
-  macro_step_preset: "Preset number for recall, store, or clear on this step's camera. Pelco-D and Pelco-P use 1 to 255. VISCA sends the byte as given, 0 to 127.",
+  macro_step_preset: "Preset number for recall, store, or clear on this step's camera. Pelco-D and Pelco-P use 1 to 255. Generic VISCA uses 0 to 127. Astra P1 uses 0 to 254.",
   macro_step_pulse: "Length of a one-shot drive on this step's camera, in milliseconds. Lens actions require it. Pan, tilt, and zoom steps use 100 when omitted.",
   macro_step_step: "Drive amount for a pan, tilt, or zoom step on this camera. Greater than 0 and at most 1.",
   macro_step_delete: "Removes this step from the macro. A macro must keep at least one step.",
@@ -115,7 +115,7 @@ const HELP = {
   button_companion: "Companion action this button runs. The name must match an action in the Companion section.",
   button_macro: "Macro this button runs. The name must match a macro in the Macros section. The binding is a one-shot: press, down, or up.",
   button_camera: "Camera id this station selects. select_camera changes which camera this station sends to. It does not take the other station's camera by itself.",
-  button_preset: "Preset number for recall, store, or clear. Pelco-D and Pelco-P use 1 to 255. VISCA sends the byte as given, 0 to 127. Set it to what the camera expects.",
+  button_preset: "Preset number for recall, store, or clear. Pelco-D and Pelco-P use 1 to 255. Generic VISCA uses 0 to 127. Astra P1 uses 0 to 254. Set it to what the camera expects.",
   button_pulse: "Length of a one-shot drive, in milliseconds. For lens actions with edge press, the stop is sent when the pulse ends. For pan, tilt, and zoom steps, omitted means 100. Hold bindings must not set pulse ms.",
   button_step: "Drive amount for pan_up, pan_down, tilt_up, tilt_down, zoom_up, or zoom_down. Greater than 0 and at most 1. One press drives that axis at this step, then stops. Pan up is right, tilt up is up, zoom up is tele."
 };
@@ -1704,18 +1704,10 @@ async function loadForm() {
 }
 async function saveSerialLimit() {
   const limit = Number(document.getElementById("serial-limit").value);
-  const response = await fetch("/api/config.json");
-  if (!response.ok) {
-    setMsg("Could not save serial limit");
-    return;
-  }
-  const mapping = await response.json();
-  mapping.web = mapping.web || {};
-  mapping.web.serial_limit = limit;
-  const saved = await fetch("/api/config.json", {
+  const saved = await fetch("/api/serial-limit", {
     method: "PUT",
     headers: {"Content-Type": "application/json"},
-    body: JSON.stringify(mapping)
+    body: JSON.stringify({serial_limit: limit})
   });
   setMsg(saved.ok ? "Saved serial limit" : await saved.text());
   if (saved.ok) {

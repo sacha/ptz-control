@@ -41,24 +41,87 @@ from ptz_controller.web import start_web
 logger = logging.getLogger(__name__)
 
 
+_COMPANION_STOP = object()
+
+
 class _AsyncTrigger:
     """Keep Companion HTTP off the stick thread."""
 
     def __init__(self, client: CompanionClient) -> None:
         self.client = client
-        self._queue: queue.Queue[tuple[str, str | None]] = queue.Queue(maxsize=32)
+        self._queue: queue.Queue[tuple[str, str | None] | object] = queue.Queue(maxsize=32)
+        self._held: set[str] = set()
         self._thread = threading.Thread(target=self._run, name="companion", daemon=True)
         self._thread.start()
 
     def trigger(self, action_id: str, endpoint: str | None = None) -> None:
+        item = (action_id, endpoint)
+        if endpoint == "up":
+            self._held.discard(action_id)
+            self._enqueue_up(item)
+            return
         try:
-            self._queue.put_nowait((action_id, endpoint))
+            self._queue.put_nowait(item)
         except queue.Full:
             logger.warning("companion queue full; dropped action=%s", action_id)
+            return
+        if endpoint == "down":
+            self._held.add(action_id)
+
+    def close(self) -> None:
+        for action_id in list(self._held):
+            self.trigger(action_id, endpoint="up")
+        try:
+            self._queue.put(_COMPANION_STOP, timeout=1.0)
+        except queue.Full:
+            logger.warning("companion queue did not drain before shutdown")
+            return
+        self._thread.join(timeout=2.0)
+
+    def _enqueue_up(self, item: tuple[str, str | None]) -> None:
+        try:
+            self._queue.put_nowait(item)
+            return
+        except queue.Full:
+            pass
+        self._drop_one_press()
+        try:
+            self._queue.put_nowait(item)
+        except queue.Full:
+            try:
+                self._queue.put(item, timeout=1.0)
+            except queue.Full:
+                logger.error("companion queue full; could not send up action=%s", item[0])
+
+    def _drop_one_press(self) -> None:
+        kept: list[tuple[str, str | None] | object] = []
+        dropped = False
+        while True:
+            try:
+                current = self._queue.get_nowait()
+            except queue.Empty:
+                break
+            if (
+                not dropped
+                and isinstance(current, tuple)
+                and current[1] != "up"
+            ):
+                dropped = True
+                logger.warning("companion queue full; dropped action=%s to keep up", current[0])
+                continue
+            kept.append(current)
+        for current in kept:
+            try:
+                self._queue.put_nowait(current)
+            except queue.Full:
+                break
 
     def _run(self) -> None:
         while True:
-            action_id, endpoint = self._queue.get()
+            item = self._queue.get()
+            if item is _COMPANION_STOP:
+                return
+            action_id, endpoint = item
             try:
                 self.client.trigger(action_id, endpoint=endpoint)
             except Exception:
@@ -108,21 +171,24 @@ def serve(config_path: str, stop: threading.Event) -> None:
     def submit(packet) -> None:
         current = live.get_config()
         with submit_lock:
-            if control.owner is not None:
-                control.owner.handle(packet, time.monotonic())
-                publish_leases(control.owner, live)
-                return
-            if control.sock is None or current.station is None:
-                return
-            try:
-                control.sock.sendto(
-                    encode_command(packet),
-                    (current.station.serial_host, current.station.serial_port),
-                )
-            except OSError as exc:
-                logger.warning("station send failed: %s", exc)
-            except ValueError as exc:
-                logger.warning("station packet rejected: %s", exc)
+            with control.lock:
+                owner = control.owner
+                sock = control.sock
+                if owner is not None:
+                    owner.handle(packet, time.monotonic())
+                    publish_leases(owner, live)
+                    return
+                if sock is None or current.station is None:
+                    return
+                try:
+                    sock.sendto(
+                        encode_command(packet),
+                        (current.station.serial_host, current.station.serial_port),
+                    )
+                except OSError as exc:
+                    logger.warning("station send failed: %s", exc)
+                except ValueError as exc:
+                    logger.warning("station packet rejected: %s", exc)
 
     stick = StickOutput(live, submit)
 
@@ -200,15 +266,24 @@ def serve(config_path: str, stop: threading.Event) -> None:
             stick.stop_motion()
         except Exception:
             logger.exception("stop on shutdown failed")
-        if control.owner is not None:
+        with control.lock:
+            owner = control.owner
+            sock = control.sock
+            udp_thread = control.udp_thread
+            trigger = control.trigger
+        if owner is not None:
             try:
-                control.owner.bank.stop_all()
+                with owner.lock:
+                    owner.bank.stop_all()
             finally:
-                control.owner.bank.close()
-        if control.sock is not None:
-            control.sock.close()
-        if control.udp_thread is not None:
-            control.udp_thread.join(timeout=2)
+                with owner.lock:
+                    owner.bank.close()
+        if sock is not None:
+            sock.close()
+        if udp_thread is not None:
+            udp_thread.join(timeout=2)
+        if trigger is not None:
+            trigger.close()
         if web is not None:
             web.shutdown()
             web.server_close()

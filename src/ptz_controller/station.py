@@ -23,6 +23,10 @@ from ptz_controller.station_proto import (
 
 logger = logging.getLogger(__name__)
 
+# Repeat one-shot UDP commands so a lost datagram does not drop the action.
+# The owner ignores a duplicate sequence, so a retry is applied only once.
+ACTION_COPIES = 3
+
 
 class SerialOwner:
     """Arbitrate every station and write the camera that wins."""
@@ -132,9 +136,9 @@ class StickOutput:
         if not camera_id:
             logger.warning("no camera; dropped %s", name)
             return
-        self._submit(
-            ActionPacket(self.live.station_id(), self._seq(), camera_id, name, arg)
-        )
+        packet = ActionPacket(self.live.station_id(), self._seq(), camera_id, name, arg)
+        for _ in range(ACTION_COPIES):
+            self._submit(packet)
 
     def motion_on_camera(
         self,

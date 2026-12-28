@@ -34,19 +34,29 @@ def test_inquiry_and_reset_headers():
     assert reset == bytes.fromhex("020000010000000001")
 
 
+def _unique(sent):
+    packets = []
+    for packet, _address in sent:
+        if not packets or packets[-1] != packet:
+            packets.append(packet)
+    return packets
+
+
 def test_sequence_starts_at_one_after_reset_and_address_is_fixed():
     sock = _Socket()
     camera = ViscaIP("192.0.2.40", 52381, socket_factory=lambda: sock)
     camera.start()
     camera.preset_recall(1)
     camera.preset_recall(2)
-    assert sock.sent[0][0] == bytes.fromhex("020000010000000001")
+    packets = _unique(sock.sent)
+    assert packets[0] == bytes.fromhex("020000010000000001")
     assert sock.sent[0][1] == ("192.0.2.40", 52381)
     # 81 01 04 3F 02 01 FF is 7 bytes.
-    assert sock.sent[1][0][:8] == bytes.fromhex("0100000700000001")
-    assert sock.sent[1][0][8:] == bytes.fromhex("8101043f0201ff")
-    assert sock.sent[2][0][4:8] == bytes.fromhex("00000002")
-    assert sock.sent[2][0][8] == 0x81
+    assert packets[1][:8] == bytes.fromhex("0100000700000001")
+    assert packets[1][8:] == bytes.fromhex("8101043f0201ff")
+    assert packets[2][4:8] == bytes.fromhex("00000002")
+    assert packets[2][8] == 0x81
+    assert len(sock.sent) == 9
 
 
 def test_payload_longer_than_16_is_rejected():
