@@ -77,11 +77,24 @@ sudo journalctl -u ptz-controller -f
 
 Logs are structured `level= logger= msg=` on stderr, and the journal when systemd sets `JOURNAL_STREAM` (the unit does). Frames are logged at debug (`ptz-controller --verbose`, or a drop-in that adds that flag).
 
-The service user is `ptz`, with supplementary groups `dialout` and `input`. `Restart=on-failure` and `RestartSec=2`. A missing joystick, a path that is a directory or not an evdev event node, or a missing serial device is retried inside the process. An invalid config, including an old `pelco_serial` protocol name, does not stop the process. PTZ control stays off, the file is left unchanged, and the web page stays up so the error can be fixed in the browser. Saving a valid config starts control in the running process. Later saves from the web form or advanced YAML reload joystick, button, camera, serial, and station settings in that same process. A change to `web` bind settings still needs a restart, and the page says so.
+The service user is `ptz`, with supplementary groups `dialout` and `input`. `Restart=on-failure` and `RestartSec=2`. A missing joystick, a path that is a directory or not an evdev event node, or a missing serial device is retried inside the process. An invalid config, including an old `pelco_serial` protocol name, does not stop the process. PTZ control stays off, the file is left unchanged, and the web page stays up so the error can be fixed in the browser when `web.password` can still be read from that file. If no password can be read, the web UI denies access and SSH is the way to repair the file. Saving a valid config starts control in the running process. Later saves from the web form or advanced YAML reload joystick, button, camera, serial, and station settings in that same process. A change to `web` bind settings still needs a restart, and the page says so.
 
-The example lists an Astra P1 at the documentation address `192.0.2.40` (TEST-NET-1) and a Pelco-D camera on `/dev/ttyUSB0`. A first boot therefore does not move a camera on your LAN. Axis and button codes are null. The file contains no password, token, or adapter serial number.
+The example lists an Astra P1 at the documentation address `192.0.2.40` (TEST-NET-1) and a Pelco-D camera on `/dev/ttyUSB0`. A first boot therefore does not move a camera on your LAN. Axis and button codes are null. The example file uses placeholder values `change-me-web` and `change-me-station`. Replace both before putting the file on a Pi. It contains no Companion token or adapter serial number.
 
-The web UI and the station UDP protocol are not authenticated. Keep them on the LAN. Do not forward TCP 8080 or UDP 47000 to the internet. Nothing in the image is a shared secret.
+The web UI requires `web.password`. The station UDP protocol requires `station.secret` on every packet. Keep TCP 8080 and UDP 47000 on the LAN. Do not forward them to the internet. Both listeners stay on `0.0.0.0` unless you change the bind address yourself. There is no TLS, no per-user account, and no VISCA-over-IP camera login.
+
+### Upgrade from a config without a password or station secret
+
+An existing install keeps `/etc/ptz-controller/config.yaml`. After this version, a file with no `web.password` does not leave the web UI open: every web request is denied until you set a password. A multi-station file with no `station.secret` does not leave UDP 47000 open: packets without the matching secret are rejected, so the stations stop sharing cameras until every Pi has the same secret. A single Pi with no `station` block does not listen for other stations and does not need a station secret.
+
+Set the values over SSH, then restart if the service is already running:
+
+```bash
+sudo nano /etc/ptz-controller/config.yaml
+sudo systemctl restart ptz-controller
+```
+
+Add `web.password`. For more than one Pi, add the same `station.secret` on every Pi. Then open `http://<pi>:8080/` and enter that password when the browser asks.
 
 ## Config reference
 
@@ -103,7 +116,9 @@ See `config/config.example.yaml` for the file the image installs. Top-level keys
 | `station.serial_port` | UDP port the owner binds. Default 47000. |
 | `station.listen_host` | Address the owner binds. Default `0.0.0.0`. Other Pis bind an ephemeral port on this host for replies. |
 | `station.hold_seconds` | How long a station keeps a camera after its last active packet. Default 0.4. Range 0.05..30. |
+| `station.secret` | Shared secret on every station UDP packet. Every station and the serial owner must use the same value. 1..64 bytes. A multi-station setup without this key rejects station packets. A single Pi with no `station` block does not use it. Config reads and backups omit this key. |
 | `web.enabled` / `host` / `port` | Debug page. Default on, `0.0.0.0:8080`. |
+| `web.password` | Password for every web UI function. If it is missing or empty, the web UI denies access. Config reads and backups omit this key. |
 | `web.serial_limit` | How many latest serial commands the Serial tab keeps. Allowed: 10, 25, 50, or 100. Default 50. Applies on save. |
 | `companion.connections.<name>` | `host`, `port` (default 8000), `scheme`, optional `authorization` header. |
 | `companion.actions.<id>` | `connection`, `page`, `row`, `column`, `endpoint` (`press`, `down`, `up`, `rotate-left`, `rotate-right`). |
@@ -148,9 +163,10 @@ station:
   serial_port: 47000
   listen_host: 0.0.0.0
   hold_seconds: 0.4
+  secret: change-me-station
 ```
 
-`pi-1` is the machine with the FTDI adapter. It binds UDP `0.0.0.0:47000`. `pi-2` sends to `192.168.1.21:47000`. Use the same `cameras` list on both. `serial_host` on the owner's own file should be the address the others can route to, so the file can be copied and only `id` changes.
+`pi-1` is the machine with the FTDI adapter. It binds UDP `0.0.0.0:47000`. `pi-2` sends to `192.168.1.21:47000`. Use the same `cameras` list and the same `station.secret` on both. `serial_host` on the owner's own file should be the address the others can route to, so the file can be copied and only `id` changes.
 
 Arbitration is per camera:
 
@@ -164,15 +180,16 @@ Selecting a camera is local. The next packet from that station names the new cam
 
 ### Station protocol
 
-UDP, IPv4, version 1. Magic `PTZ1`. No authentication and no secret.
+UDP, IPv4, version 2. Magic `PTZ1`. Every packet carries the shared `station.secret`. A packet with a missing or wrong secret is rejected. Version 1 packets are rejected.
 
 | Offset | Field |
 | --- | --- |
 | 0 | 4 bytes `PTZ1` |
-| 4 | version `1` |
+| 4 | version `2` |
 | 5 | kind: `1` motion, `2` action, `3` status, `4` poll |
 | 6 | flags: bit 0 set means active |
-| 7 | station id, one length byte then UTF-8 (1..32 bytes) |
+| 7 | station secret, one length byte then UTF-8 (1..64 bytes) |
+| | station id, one length byte then UTF-8 (1..32 bytes) |
 | | sequence, uint32 big-endian. Duplicates and older sequence numbers are dropped per station and camera. A station that restarts and begins again at 1 is accepted as a new sequence. |
 | | camera id, same length-prefixed form. Empty for status and poll. |
 
@@ -182,17 +199,17 @@ Action body: length-prefixed action name (`preset_recall`, `home`, and the other
 
 Status is the owner's reply: a count, then for each camera a length-prefixed id, a length-prefixed owner (0 if none), and uint16 hold milliseconds remaining. A station that does not own the dongle sends a poll about once a second so its debug page can show who owns each camera. Polls do not take a lease.
 
-Example, station `a`, sequence 1, camera `cam`, active, pan `0.5`:
+Example, station `a`, sequence 1, camera `cam`, active, pan `0.5`, secret `s`:
 
 ```text
-50545a310101010161000000010363616d1388000000000000
+50545a3102010101730161000000010363616d1388000000000000
 ```
 
 ## Web UI
 
 `http://<pi>:8080/` on the LAN. The browser tab uses a PTZ camera favicon. The page loads its stylesheet and script from the Pi, so the LAN UI does not need the internet. The top of the page has **Joystick**, **Serial**, and **Config** tabs. Joystick is the main page: it shows the raw stick value, the calibrated value, button up/down, the selected camera, and which station owns each camera, and it keeps updating while the controller moves. Serial is its own tab. It lists bytes on the USB serial port as hex, with a Pelco-D, Pelco-P, or VISCA decode when the bytes match, and `unknown` when they do not. The Serial tab keeps only the latest commands, up to `web.serial_limit` (10, 25, 50, or 100). That limit is on the Serial tab and in the config form, and saving it applies without a restart. Sent frames are copied after they are written. Replies are read from the same open port when the kernel has data waiting, so monitoring does not open the adapter a second time and does not stop camera control. A Pi that does not own the adapter says so and does not show another station's serial traffic. Configuration is a form for every key the YAML file accepts: joystick name, a dropdown of detected joysticks, repeat rate, and fine speed; pan/tilt/zoom coarse code, fine code, invert, center, deadzone, and expo; serial ports with one baud per port; cameras and outputs; default camera; station id and serial owner; web bind address; Companion connections and actions; macros; and button bindings for camera select, PTZ actions including pan/tilt/zoom steps, Companion, and macros. Each form field and each form section has a question-mark tooltip that explains that setting. Hover or focus the mark on a desktop, or tap it on a narrow screen. The tooltips are part of the page and do not need the internet. Each binding can be dragged up or down by its grip handle to change the form order, and deleted with its Delete button. That order is only for reading the list; a press still follows the binding's code. The serial-port dropdown lists adapters currently plugged into the Pi. A configured port that is unplugged stays in the config and in the dropdown, marked unavailable, and can still be edited. The joystick dropdown does the same for event devices and shows each joystick's name. When that joystick is the Farm Sim side panel, the form uses dropdowns of the mapped control names for axis and button codes, and the live button table still shows those names next to the codes. A code that is not in the map is shown as a plain value and is changed in advanced YAML. Other joysticks keep typed code fields. Save validates the form, writes `/etc/ptz-controller/config.yaml` atomically, and the file survives reboot. **Backup configuration** downloads that file to the browser, including comments. **Restore configuration** uploads a YAML file, validates it, replaces the file on the Pi, and reloads the running service. An invalid upload is rejected and the current file stays in place. **Advanced: edit YAML** keeps the raw editor for the same file. YAML save still keeps comments. A form save rewrites the YAML from the fields, so comments are dropped. **Set center from raw** writes `center:` for that axis and leaves the rest of the file, including comments, in place. If the file on disk is invalid, the page shows the config error, PTZ control stays off, and **Advanced: edit YAML** is the repair path. The service does not rewrite `pelco_serial` to `pelco_d` on its own. Saving a valid config starts control without a reboot. Form and YAML saves reload the running service: joystick path, coarse and fine axis codes, buttons, cameras, serial, and station settings take effect without a manual restart. A change to `web.enabled`, `web.host`, or `web.port` is saved and takes effect on the next restart, because that HTTP server is already bound; the page says so.
 
-The page has no password. The service user `ptz` can write the file because the image installs the directory mode `0770` and the file mode `0660`, group `ptz`, and the unit sets `ReadWritePaths=/etc/ptz-controller` under `ProtectSystem=strict`.
+The page requires `web.password`. The server uses HTTP Basic authentication with realm `PTZ controller`. The browser shows its username and password prompt. The username is not checked; enter the configured password. A missing password, a wrong password, or no password configured means no access to the page, the stylesheet and script, the websocket, or any API, including config read and write, backup and restore, the serial limit, and `/api/center`. `GET /api/config`, `GET /api/config.json`, and config backup omit `web.password` and `station.secret`. A blank password or secret on save keeps the value already on disk. If the config file is invalid, the repair page is reachable only with that password when the password can still be read from the file. If no password can be read, web access is denied and SSH is the way to fix the file. The service user `ptz` can write the file because the image installs the directory mode `0770` and the file mode `0660`, group `ptz`, and the unit sets `ReadWritePaths=/etc/ptz-controller` under `ProtectSystem=strict`.
 
 ## Hollyland Astra P1
 
@@ -468,7 +485,7 @@ Replace `/dev/sdX` with the card. Confirm the device before you run it.
 
 ### Config before first boot
 
-After the card is written, mount the FAT boot volume (often labeled `bootfs`) and copy your YAML to `ptz-controller.yaml` on that volume. On first boot, `ptz-firstboot` installs it to `/etc/ptz-controller/config.yaml` (mode `0660`, group `ptz`) and renames the boot file to `ptz-controller.yaml.installed` so a later edit of `/etc` is kept. You can also edit `/etc/ptz-controller/config.yaml` over SSH, from the debug page form or advanced YAML mode, or by restarting the service after a manual edit. Do not commit real addresses or proxy credentials. Do not put a password in the file. The station protocol and the debug page do not use one.
+After the card is written, mount the FAT boot volume (often labeled `bootfs`) and copy your YAML to `ptz-controller.yaml` on that volume. On first boot, `ptz-firstboot` installs it to `/etc/ptz-controller/config.yaml` (mode `0660`, group `ptz`) and renames the boot file to `ptz-controller.yaml.installed` so a later edit of `/etc` is kept. You can also edit `/etc/ptz-controller/config.yaml` over SSH, from the debug page form or advanced YAML mode, or by restarting the service after a manual edit. Do not commit real addresses, proxy credentials, the web password, or the station secret. Set `web.password` before using the debug page. For more than one Pi, set the same `station.secret` on every Pi.
 
 The image is 64-bit Lite: Pi 3, 4, 5, and Zero 2 W. It is not a 32-bit image.
 
@@ -489,7 +506,7 @@ The image is 64-bit Lite: Pi 3, 4, 5, and Zero 2 W. It is not a 32-bit image.
 pytest
 ```
 
-Unit tests cover Pelco-D frame bytes (including the manual's worked example), Pelco-P frame bytes (including the published pan-left vector), VISCA serial frames, Generic versus Hollyland Astra P1 command lists, unset manufacturer and model loading as Generic, VISCA-over-IP header layout and sequence numbers, button dispatch with fake outputs and a fake HTTP opener, pan/tilt/zoom step buttons on every protocol, the speed mapper's stop-on-center behavior, center calibration, station packet bytes, last-active arbitration and the hold that keeps a resting stick from cancelling a moving one, a remote packet becoming a Pelco-D frame on the serial owner, two Pelco-D addresses sharing one serial open, the debug page saving YAML and form config, config backup download and restore, the local stylesheet and script, websocket live updates without page polling, reordered and deleted button bindings, button macros that send different actions to serial and VISCA-over-IP cameras, coarse and fine axis codes, a configurable fine-speed multiplier, config-form field and section tooltips, joystick detection, Farm Sim control labels, and named code dropdowns for that panel, joystick and serial debug views, `--dump-devices` printing axes when evdev returns AbsInfo tuples, a missing or wrong joystick path leaving the web UI up, Pelco-D, Pelco-P, and VISCA byte decoding, and `ptz-update` keeping the config, rejecting a bad checksum, reusing a valid virtual environment, skipping `daemon-reload` when unit files are unchanged, printing each step, restoring the previous application when the new one fails, and putting that install back after Ctrl-C. No hardware is required.
+Unit tests cover Pelco-D frame bytes (including the manual's worked example), Pelco-P frame bytes (including the published pan-left vector), VISCA serial frames, Generic versus Hollyland Astra P1 command lists, unset manufacturer and model loading as Generic, VISCA-over-IP header layout and sequence numbers, button dispatch with fake outputs and a fake HTTP opener, pan/tilt/zoom step buttons on every protocol, the speed mapper's stop-on-center behavior, center calibration, station packet bytes and the shared station secret, last-active arbitration and the hold that keeps a resting stick from cancelling a moving one, a remote packet becoming a Pelco-D frame on the serial owner, unauthenticated web requests being rejected, authenticated web requests being accepted, secrets omitted from config reads, two Pelco-D addresses sharing one serial open, the debug page saving YAML and form config, config backup download and restore, the local stylesheet and script, websocket live updates without page polling, reordered and deleted button bindings, button macros that send different actions to serial and VISCA-over-IP cameras, coarse and fine axis codes, a configurable fine-speed multiplier, config-form field and section tooltips, joystick detection, Farm Sim control labels, and named code dropdowns for that panel, joystick and serial debug views, `--dump-devices` printing axes when evdev returns AbsInfo tuples, a missing or wrong joystick path leaving the web UI up, Pelco-D, Pelco-P, and VISCA byte decoding, and `ptz-update` keeping the config, rejecting a bad checksum, reusing a valid virtual environment, skipping `daemon-reload` when unit files are unchanged, printing each step, restoring the previous application when the new one fails, and putting that install back after Ctrl-C. No hardware is required.
 
 ## License
 

@@ -188,10 +188,10 @@ def test_macro_waits_for_a_pulse_before_the_next_step():
 
 def test_decode_rejects_axes_outside_the_documented_range():
     packet = MotionPacket("a", 1, "cam", True, 0.5, 0.0, 0.0, 0, 0)
-    encoded = bytearray(encode_motion(packet))
+    encoded = bytearray(encode_motion(packet, "s"))
     encoded[-8:-6] = (20000).to_bytes(2, "big", signed=True)
     with pytest.raises(ValueError, match="axis out of range"):
-        decode(bytes(encoded))
+        decode(bytes(encoded), "s")
 
 
 def test_silent_station_sequence_history_is_pruned():
@@ -325,6 +325,9 @@ def test_serial_limit_endpoint_changes_only_that_field(tmp_path):
             assert response.status == 204
         loaded = load_config(path)
         assert loaded.web.serial_limit == 25
+        assert loaded.web.password == "change-me-web"
+        assert loaded.station is not None
+        assert loaded.station.secret == "change-me-station"
         assert loaded.joystick.fine_speed == load_config(EXAMPLE).joystick.fine_speed
         assert "serial_limit: 25" in path.read_text(encoding="utf-8")
         assert before != path.read_text(encoding="utf-8")

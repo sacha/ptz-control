@@ -22,6 +22,7 @@ web:
   enabled: true
   host: 127.0.0.1
   port: PORT
+  password: change-me-web
 """
 
 VALID_PELCO_D = """
@@ -38,6 +39,7 @@ web:
   enabled: true
   host: 127.0.0.1
   port: PORT
+  password: change-me-web
 """
 
 
@@ -86,6 +88,8 @@ def test_invalid_pelco_serial_config_still_starts_web(tmp_path):
         assert "pelco_d" in state["config_error"]
         yaml_text = urllib.request.urlopen(f"http://127.0.0.1:{port}/api/config").read().decode()
         assert "protocol: pelco_serial" in yaml_text
+        assert "password" not in yaml_text
+        assert "change-me-web" not in yaml_text
         try:
             urllib.request.urlopen(f"http://127.0.0.1:{port}/api/config.json")
             raise AssertionError("invalid form config was served")
@@ -103,13 +107,54 @@ def test_invalid_yaml_still_starts_web(tmp_path):
     path.write_text(original, encoding="utf-8")
     stop, thread = _start(path)
     try:
+        deadline = time.monotonic() + 5.0
+        last_error: Exception | None = None
+        denied = False
+        while time.monotonic() < deadline:
+            try:
+                urllib.request.urlopen("http://127.0.0.1:8080/", timeout=0.5)
+                raise AssertionError("unreadable config opened the web UI")
+            except urllib.error.HTTPError as exc:
+                assert exc.code == 403
+                denied = True
+                break
+            except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
+                last_error = exc
+                time.sleep(0.05)
+        assert denied, f"web server did not start: {last_error}"
+        assert path.read_text(encoding="utf-8") == original
+        assert thread.is_alive()
+    finally:
+        stop.set()
+        thread.join(timeout=3)
+
+
+def test_invalid_yaml_with_readable_password_allows_repair(tmp_path):
+    path = tmp_path / "config.yaml"
+    original = (
+        "joystick: [\n"
+        "web:\n"
+        "  enabled: true\n"
+        "  host: 127.0.0.1\n"
+        "  port: 8080\n"
+        "  password: change-me-web\n"
+    )
+    path.write_text(original, encoding="utf-8")
+    stop, thread = _start(path)
+    try:
         page = _wait_for("http://127.0.0.1:8080/").decode()
         assert "PTZ controller" in page
         state = json.loads(_wait_for("http://127.0.0.1:8080/api/state"))
         assert state["control_enabled"] is False
-        assert "YAML" in state["config_error"]
+        assert state["config_error"]
+        yaml_text = urllib.request.urlopen("http://127.0.0.1:8080/api/config").read().decode()
+        assert "password" not in yaml_text
         assert path.read_text(encoding="utf-8") == original
-        assert thread.is_alive()
+        try:
+            urllib.request.build_opener().open("http://127.0.0.1:8080/")
+            raise AssertionError("repair page opened without the password")
+        except urllib.error.HTTPError as exc:
+            assert exc.code == 401
     finally:
         stop.set()
         thread.join(timeout=3)

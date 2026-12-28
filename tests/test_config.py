@@ -37,6 +37,8 @@ def test_example_config_loads_with_axes_unset():
     assert config.station.serial_port == 47000
     assert config.web.port == 8080
     assert config.web.serial_limit == 50
+    assert config.web.password == "change-me-web"
+    assert config.station.secret == "change-me-station"
     assert config.companion.actions["example"].page == 1
     assert config.companion.actions["example"].row == 0
     assert config.companion.actions["example"].column == 2

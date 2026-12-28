@@ -71,11 +71,13 @@ const HELP = {
   station_port: "UDP port the serial owner binds. Default 47000. Range 1 to 65535. Keep this port on the LAN.",
   station_listen: "Address the owner binds. Default 0.0.0.0. Other Pis bind an ephemeral port on this host for replies.",
   station_hold: "How long a station keeps a camera after its last active packet, in seconds. Default 0.4. Range 0.05 to 30. The hold keeps a resting stick from cancelling the station that is still moving.",
-  section_web: "LAN debug page. No password. Do not forward this port off the local network. Bind changes are saved immediately and take effect after a restart, because the HTTP server is already bound.",
+  station_secret: "Shared secret on every station UDP packet. Every Pi in a multi-station setup must use the same value. Leave blank to keep the current secret. The form and config reads do not show the current secret.",
+  section_web: "LAN debug page. A password is required. Do not forward this port off the local network. Bind changes are saved immediately and take effect after a restart, because the HTTP server is already bound.",
   web_enabled: "Turns the debug page on or off. Default on. A change is saved now and applies after the service restarts.",
   web_host: "Address the debug page binds. Default 0.0.0.0, which listens on every LAN address. A change needs a restart.",
   web_port: "TCP port of the debug page. Default 8080. Range 1 to 65535. A change needs a restart. Do not forward this port to the internet.",
   web_serial_limit: "How many latest serial commands the Serial tab keeps. Allowed values are 10, 25, 50, or 100. Default 50. Saving applies without a restart.",
+  web_password: "Password for every web UI function. Leave blank to keep the current password. The form and config reads do not show the current password. If no password is configured, the web UI denies access.",
   section_companion: "Bitfocus Companion HTTP remote control. A button can press a Companion location. Companion calls run on a side thread so a slow reply does not stall pan and tilt. Companion HTTP stays on the Pi whose button was pressed. Turn on the HTTP API in Companion.",
   companion_timeout: "Seconds to wait for a Companion HTTP reply. Must be a positive number. Default 2.",
   section_connections: "Named Companion servers this Pi can call. An action picks one of these names. The HTTP remote control API has no key of its own.",
@@ -1370,13 +1372,18 @@ function renderForm() {
   const sport = numberInput(station && station.serial_port, {id: "station-port"});
   const listen = textInput(station && station.listen_host, {id: "station-listen"});
   const hold = numberInput(station && station.hold_seconds, {id: "station-hold"});
+  const stationSecret = textInput("", {id: "station-secret"});
+  stationSecret.type = "password";
+  stationSecret.autocomplete = "new-password";
+  stationSecret.placeholder = "leave blank to keep current secret";
   stationFields.append(
     field("this Pi id", sid, "station_id"),
     field("serial owner", owner, "station_owner"),
     field("serial host", host, "station_host"),
     field("serial UDP port", sport, "station_port"),
     field("listen host", listen, "station_listen"),
-    field("hold seconds", hold, "station_hold")
+    field("hold seconds", hold, "station_hold"),
+    field("station secret", stationSecret, "station_secret")
   );
   stationFields.classList.toggle("hidden", !station);
   stationOn.addEventListener("change", () => {
@@ -1394,11 +1401,16 @@ function renderForm() {
   const serialLimit = document.createElement("select");
   serialLimit.id = "web-serial-limit";
   fillSerialLimitSelect(serialLimit, web.serial_limit);
+  const webPassword = textInput("", {id: "web-password"});
+  webPassword.type = "password";
+  webPassword.autocomplete = "new-password";
+  webPassword.placeholder = "leave blank to keep current password";
   webBox.append(
     field("enabled", webOn, "web_enabled"),
     field("host", webHost, "web_host"),
     field("port", webPort, "web_port"),
-    field("serial commands shown", serialLimit, "web_serial_limit")
+    field("serial commands shown", serialLimit, "web_serial_limit"),
+    field("password", webPassword, "web_password")
   );
   form.append(webBox);
 
@@ -1590,7 +1602,8 @@ function collectForm() {
       port: parseRequiredNumber(document.getElementById("web-port").value, 8080),
       serial_limit: parseRequiredNumber(
         document.getElementById("web-serial-limit").value, 50
-      )
+      ),
+      password: document.getElementById("web-password").value
     },
     companion: {
       timeout_seconds: parseRequiredNumber(
@@ -1609,7 +1622,8 @@ function collectForm() {
       serial_host: document.getElementById("station-host").value.trim(),
       serial_port: parseRequiredNumber(document.getElementById("station-port").value, 47000),
       listen_host: document.getElementById("station-listen").value.trim() || "0.0.0.0",
-      hold_seconds: parseRequiredNumber(document.getElementById("station-hold").value, 0.4)
+      hold_seconds: parseRequiredNumber(document.getElementById("station-hold").value, 0.4),
+      secret: document.getElementById("station-secret").value
     };
   } else {
     payload.station = null;
