@@ -34,8 +34,10 @@ install -m 0755 "$ROOT/image/install-app.sh" "$STAGE/$NAME/install.sh"
 printf '%s\n' "$VERSION" > "$STAGE/$NAME/VERSION"
 
 # Pure-Python wheel so ptz-update can install without a setuptools rebuild.
+# Isolated build: GitHub's setup-python and the archive jobs do not keep
+# setuptools in the environment that runs this script.
 WHEEL_DIR="$(mktemp -d)"
-python3 -m pip wheel --no-deps --no-build-isolation --disable-pip-version-check \
+python3 -m pip wheel --no-deps --disable-pip-version-check \
   -w "$WHEEL_DIR" "$ROOT"
 wheels=("$WHEEL_DIR"/ptz_controller-*.whl)
 if [[ ${#wheels[@]} -ne 1 || ! -f "${wheels[0]}" ]]; then
