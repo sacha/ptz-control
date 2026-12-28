@@ -943,9 +943,21 @@ def test_debug_page_serves_local_stylesheet_and_script_without_cdn(tmp_path):
             assert needle not in combined
         assert "const META = window.PTZ_META;" in script
         assert "setInterval" not in script
-        assert "async function poll()" in script
-        assert "await tick();" in script
-        assert "window.setTimeout(poll, 250);" in script
+        assert "async function poll()" not in script
+        assert "window.setTimeout(poll, 250);" not in script
+        assert 'fetch("/api/state")' not in script
+        assert 'fetch("/api/serial")' not in script
+        assert "new WebSocket" in script
+        assert 'location.host + "/ws"' in script
+        assert "function startLive()" in script
+        assert "if (liveStarted) return;" in script
+        assert "function showTab(name)" in script
+        show_tab = script.split("function showTab(name)", 1)[1].split(
+            "function serialPortChoices", 1
+        )[0]
+        assert "WebSocket" not in show_tab
+        assert "startLive" not in show_tab
+        assert "setTimeout" not in show_tab
         assert 'id="joystick-presence"' in page
         assert 'data-tab="config"' in page
         assert "Advanced: edit YAML" in page

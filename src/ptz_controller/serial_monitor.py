@@ -25,6 +25,15 @@ class SerialMonitor:
         self._limit = limit
         self._events: deque[dict] = deque(maxlen=limit)
         self._rx: dict[str, bytearray] = {}
+        self._on_change = None
+
+    def set_on_change(self, callback) -> None:
+        self._on_change = callback
+
+    def _notify(self) -> None:
+        callback = self._on_change
+        if callback is not None:
+            callback()
 
     @property
     def limit(self) -> int:
@@ -38,6 +47,7 @@ class SerialMonitor:
             kept = list(self._events)[-limit:]
             self._limit = limit
             self._events = deque(kept, maxlen=limit)
+        self._notify()
 
     def note_tx(self, port: str, data: bytes) -> None:
         self._record(port, "tx", data, fresh=True)
@@ -80,6 +90,7 @@ class SerialMonitor:
         }
         with self._lock:
             self._events.append(event)
+        self._notify()
 
 
 def take_frames(buffer: bytearray) -> list[tuple[str, str, bytes]]:

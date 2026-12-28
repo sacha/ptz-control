@@ -26,6 +26,7 @@ from ptz_controller.panel_controls import panel_gui_payload
 from ptz_controller.protocols.visca_profiles import manufacturer_choices
 from ptz_controller.runtime import LiveState
 from ptz_controller.serial_port import serial_port_choices
+from ptz_controller.ws import WS_PATH, LiveHub, serve_live_socket
 
 logger = logging.getLogger(__name__)
 
@@ -207,6 +208,7 @@ def start_web(live: LiveState) -> ThreadingHTTPServer:
     config = live.get_config()
     httpd = ThreadingHTTPServer((config.web.host, config.web.port), _handler(live))
     httpd.daemon_threads = True
+    httpd.live_hub = getattr(httpd.RequestHandlerClass, "live_hub", None)
     thread = threading.Thread(
         target=lambda: httpd.serve_forever(poll_interval=0.5),
         name="web",
@@ -224,12 +226,18 @@ def _apply_saved(live: LiveState, config) -> None:
 
 
 def _handler(live: LiveState):
+    hub = LiveHub(live)
+
     class Handler(BaseHTTPRequestHandler):
+        live_hub = hub
+
         def log_message(self, fmt: str, *args) -> None:
-            # The debug page polls /api/state and /api/serial every 250 ms.
-            # Logging those successes fills the journal on the SD card.
+            # Successful live reads stay off the journal so the SD card is not written.
             path = urlparse(self.path).path
-            if path in {"/api/state", "/api/serial"} and args and str(args[1]) == "200":
+            if path in {"/api/state", "/api/serial", WS_PATH} and args and str(args[1]) in {
+                "200",
+                "101",
+            }:
                 return
             logger.info("web " + fmt, *args)
 
@@ -245,6 +253,8 @@ def _handler(live: LiveState):
                     self._send(404, "text/plain; charset=utf-8", "not found")
                     return
                 self._send(200, content_type, body)
+            elif path == WS_PATH:
+                serve_live_socket(self, hub)
             elif path == "/api/state":
                 snapshot = live.snapshot()
                 snapshot["joystick"] = live.joystick_view()
