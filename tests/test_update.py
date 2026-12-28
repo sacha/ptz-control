@@ -326,3 +326,161 @@ def test_merge_prerelease_is_requested(tmp_path):
     assert "/repos/example/ptz-control/releases/tags/vmerge" not in seen
     config = Path(env["PTZ_CONFIG_DIR"]) / "config.yaml"
     assert config.read_text(encoding="utf-8") == "station:\n  id: keep-me\n"
+
+
+def systemctl_log(env: dict[str, str]) -> str:
+    path = Path(env["PTZ_SYSTEMCTL_LOG"])
+    if not path.is_file():
+        return ""
+    return path.read_text(encoding="utf-8")
+
+
+def test_update_prints_each_step(tmp_path):
+    archive = build_archive(tmp_path)
+    systemctl = tmp_path / "systemctl"
+    write_systemctl(systemctl)
+    env = base_env(tmp_path, systemctl)
+    result = run_update(env, "--archive", str(archive))
+    assert result.returncode == 0, result.stderr
+    assert "checking archive checksum" in result.stderr
+    assert "extracting archive" in result.stderr
+    assert "creating virtual environment" in result.stderr
+    assert "installing application" in result.stderr
+    assert "running smoke check" in result.stderr
+    assert "reloading systemd" in result.stderr
+    assert "restarting ptz-controller.service" in result.stderr
+
+
+def test_second_update_reuses_venv_and_skips_daemon_reload(tmp_path):
+    archive = build_archive(tmp_path)
+    systemctl = tmp_path / "systemctl"
+    write_systemctl(systemctl)
+    env = base_env(tmp_path, systemctl)
+    first = run_update(env, "--archive", str(archive))
+    assert first.returncode == 0, first.stderr
+    prefix = Path(env["PTZ_PREFIX"])
+    marker = prefix / "reuse-marker"
+    marker.write_text("keep-venv\n", encoding="utf-8")
+    Path(env["PTZ_SYSTEMCTL_LOG"]).write_text("", encoding="utf-8")
+    second = run_update(env, "--archive", str(archive))
+    assert second.returncode == 0, second.stderr
+    assert "reusing existing virtual environment" in second.stderr
+    assert "creating virtual environment" not in second.stderr
+    assert marker.read_text(encoding="utf-8") == "keep-venv\n"
+    assert (prefix / "bin" / "ptz-controller").exists()
+    assert "systemd units unchanged; skipping daemon-reload" in second.stderr
+    assert "daemon-reload" not in systemctl_log(env)
+
+
+def test_changed_unit_still_reloads_systemd(tmp_path):
+    archive = build_archive(tmp_path)
+    systemctl = tmp_path / "systemctl"
+    write_systemctl(systemctl)
+    env = base_env(tmp_path, systemctl)
+    first = run_update(env, "--archive", str(archive))
+    assert first.returncode == 0, first.stderr
+    unit = Path(env["PTZ_SYSTEMD_DIR"]) / "ptz-controller.service"
+    unit.write_text("stale-unit\n", encoding="utf-8")
+    Path(env["PTZ_SYSTEMCTL_LOG"]).write_text("", encoding="utf-8")
+    second = run_update(env, "--archive", str(archive))
+    assert second.returncode == 0, second.stderr
+    assert "daemon-reload" in systemctl_log(env)
+    assert "ExecStart=/opt/ptz-controller/bin/ptz-controller" in unit.read_text(encoding="utf-8")
+
+
+def test_first_install_reloads_systemd_even_when_units_match(tmp_path):
+    archive = build_archive(tmp_path)
+    systemctl = tmp_path / "systemctl"
+    write_systemctl(systemctl)
+    env = base_env(tmp_path, systemctl)
+    first = run_update(env, "--archive", str(archive))
+    assert first.returncode == 0, first.stderr
+    Path(env["PTZ_SYSTEMCTL_LOG"]).write_text("", encoding="utf-8")
+    installed = run_update(env, "--install", "--archive", str(archive))
+    assert installed.returncode == 0, installed.stderr
+    assert "daemon-reload" in systemctl_log(env)
+
+
+def test_invalid_venv_is_rebuilt(tmp_path):
+    archive = build_archive(tmp_path)
+    systemctl = tmp_path / "systemctl"
+    write_systemctl(systemctl)
+    env = base_env(tmp_path, systemctl)
+    first = run_update(env, "--archive", str(archive))
+    assert first.returncode == 0, first.stderr
+    prefix = Path(env["PTZ_PREFIX"])
+    (prefix / "reuse-marker").write_text("stale\n", encoding="utf-8")
+    (prefix / "bin" / "pip").unlink()
+    second = run_update(env, "--archive", str(archive))
+    assert second.returncode == 0, second.stderr
+    assert "creating virtual environment" in second.stderr
+    assert not (prefix / "reuse-marker").exists()
+    assert (prefix / "bin" / "ptz-controller").exists()
+    assert (prefix / "bin" / "pip").exists()
+
+
+def test_failed_restart_reloads_restored_units(tmp_path):
+    archive = build_archive(tmp_path)
+    systemctl = tmp_path / "systemctl"
+    write_systemctl(systemctl, fail_restart=True)
+    env = base_env(tmp_path, systemctl)
+    result = run_update(env, "--archive", str(archive))
+    assert result.returncode != 0
+    assert (Path(env["PTZ_PREFIX"]) / "OLD").read_text(encoding="utf-8") == "previous-app\n"
+    unit = Path(env["PTZ_SYSTEMD_DIR"]) / "ptz-controller.service"
+    assert unit.read_text(encoding="utf-8") == "old-unit\n"
+    assert "daemon-reload" in systemctl_log(env)
+
+
+def test_interrupt_during_staging_keeps_live_install(tmp_path):
+    archive = build_archive(tmp_path)
+    systemctl = tmp_path / "systemctl"
+    write_systemctl(systemctl)
+    env = base_env(tmp_path, systemctl)
+    first = run_update(env, "--archive", str(archive))
+    assert first.returncode == 0, first.stderr
+    prefix = Path(env["PTZ_PREFIX"])
+    marker = prefix / "reuse-marker"
+    marker.write_text("keep-venv\n", encoding="utf-8")
+    env["PTZ_TEST_INTERRUPT"] = "staging"
+    interrupted = run_update(env, "--archive", str(archive))
+    assert interrupted.returncode == 130
+    assert "update interrupted" in interrupted.stderr
+    assert marker.read_text(encoding="utf-8") == "keep-venv\n"
+    assert (prefix / "bin" / "ptz-controller").exists()
+    assert Path(env["PTZ_SYSTEMCTL_STATE"]).is_file()
+    assert not Path(str(prefix) + ".next").exists()
+
+
+def test_interrupt_after_swap_restores_previous_install(tmp_path):
+    archive = build_archive(tmp_path)
+    systemctl = tmp_path / "systemctl"
+    write_systemctl(systemctl)
+    env = base_env(tmp_path, systemctl)
+    first = run_update(env, "--archive", str(archive))
+    assert first.returncode == 0, first.stderr
+    prefix = Path(env["PTZ_PREFIX"])
+    marker = prefix / "reuse-marker"
+    marker.write_text("keep-venv\n", encoding="utf-8")
+    env["PTZ_TEST_INTERRUPT"] = "after-swap"
+    interrupted = run_update(env, "--archive", str(archive))
+    assert interrupted.returncode == 130
+    assert marker.read_text(encoding="utf-8") == "keep-venv\n"
+    assert (prefix / "bin" / "ptz-controller").exists()
+    assert not (prefix / "bin" / "python").exists() or (prefix / "bin" / "ptz-controller").exists()
+    assert Path(env["PTZ_SYSTEMCTL_STATE"]).is_file()
+    assert not Path(env["PTZ_PREVIOUS"]).exists()
+
+
+def test_interrupt_does_not_leave_venv_without_binary(tmp_path):
+    archive = build_archive(tmp_path)
+    systemctl = tmp_path / "systemctl"
+    write_systemctl(systemctl)
+    env = base_env(tmp_path, systemctl)
+    env["PTZ_TEST_INTERRUPT"] = "venv"
+    interrupted = run_update(env, "--archive", str(archive))
+    assert interrupted.returncode == 130
+    prefix = Path(env["PTZ_PREFIX"])
+    assert (prefix / "OLD").read_text(encoding="utf-8") == "previous-app\n"
+    assert not (prefix / "bin" / "python").exists()
+    assert Path(env["PTZ_SYSTEMCTL_STATE"]).is_file()
