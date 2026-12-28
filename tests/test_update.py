@@ -513,6 +513,12 @@ def test_update_from_source_tree_when_wheel_is_missing(tmp_path):
     assert (prefix / ".ptz-release").read_text(encoding="utf-8").strip() == "v9.9.9"
 
 
+def installed_package_init(prefix: Path) -> Path:
+    matches = list(prefix.glob("lib/python*/site-packages/ptz_controller/__init__.py"))
+    assert len(matches) == 1, matches
+    return matches[0]
+
+
 def test_second_update_still_installs_the_package(tmp_path):
     archive = build_archive(tmp_path)
     systemctl = tmp_path / "systemctl"
@@ -524,6 +530,24 @@ def test_second_update_still_installs_the_package(tmp_path):
     assert second.returncode == 0, second.stderr
     assert "installing application" in second.stderr
     assert "running smoke check" in second.stderr
+
+
+def test_same_version_wheel_replaces_installed_package(tmp_path):
+    archive = build_archive(tmp_path)
+    systemctl = tmp_path / "systemctl"
+    write_systemctl(systemctl)
+    env = base_env(tmp_path, systemctl)
+    first = run_update(env, "--archive", str(archive))
+    assert first.returncode == 0, first.stderr
+    prefix = Path(env["PTZ_PREFIX"])
+    installed = installed_package_init(prefix)
+    original = installed.read_text(encoding="utf-8")
+    installed.write_text(original + "\nSTALE_PACKAGE = True\n", encoding="utf-8")
+    second = run_update(env, "--archive", str(archive))
+    assert second.returncode == 0, second.stderr
+    replaced = installed_package_init(prefix).read_text(encoding="utf-8")
+    assert "STALE_PACKAGE" not in replaced
+    assert replaced == original
 
 
 def test_smoke_is_one_process_that_imports_the_application(monkeypatch):
@@ -650,6 +674,7 @@ def test_wheel_install_uses_no_deps_and_no_index(monkeypatch, tmp_path):
     pip_commands = [command for command in commands if command[1:3] == ["-m", "pip"]]
     assert len(pip_commands) == 1
     command = pip_commands[0]
+    assert "--force-reinstall" in command
     assert "--no-deps" in command
     assert "--no-index" in command
     assert str(wheel) in command
