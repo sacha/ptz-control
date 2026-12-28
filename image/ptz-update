@@ -451,6 +451,7 @@ def install_package(venv: Path, source: Path) -> None:
                     "-m",
                     "pip",
                     "install",
+                    "--force-reinstall",
                     "--no-deps",
                     "--no-index",
                     str(wheel),
