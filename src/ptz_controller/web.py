@@ -1,7 +1,9 @@
-"""LAN debug page. No password. Do not forward the port off the local network."""
+"""LAN debug page. A configured password is required. Do not forward the port."""
 
 from __future__ import annotations
 
+import base64
+import hmac
 import json
 import logging
 import threading
@@ -15,7 +17,11 @@ from ptz_controller.companion import ENDPOINTS
 from ptz_controller.config import (
     SERIAL_LIMITS,
     ConfigError,
+    keep_config_secrets,
+    keep_mapping_secrets,
     load_form_config_mapping,
+    peek_web_password,
+    redact_config_text,
     save_config_mapping,
     save_config_text,
     save_serial_limit,
@@ -63,7 +69,7 @@ PAGE = """<!DOCTYPE html>
     <img src="/favicon.svg" alt="" width="34" height="34">
     <div>
       <h1>PTZ controller</h1>
-      <p class="note">Local network only. This page has no password.</p>
+      <p class="note">Local network only. This page requires the configured password.</p>
     </div>
   </div>
   <nav>
@@ -242,6 +248,8 @@ def _handler(live: LiveState):
             logger.info("web " + fmt, *args)
 
         def do_GET(self) -> None:
+            if not self._authorize():
+                return
             path = urlparse(self.path).path
             if path == "/":
                 self._send(200, "text/html; charset=utf-8", page_html())
@@ -262,14 +270,14 @@ def _handler(live: LiveState):
                 self._send(200, "application/json", body)
             elif path == "/api/config":
                 try:
-                    text = live.path.read_text(encoding="utf-8")
+                    text = redact_config_text(live.path.read_text(encoding="utf-8"))
                 except OSError as exc:
                     self._send(500, "text/plain; charset=utf-8", str(exc))
                     return
                 self._send(200, "text/yaml; charset=utf-8", text)
             elif path == "/api/config/backup":
                 try:
-                    text = live.path.read_text(encoding="utf-8")
+                    text = redact_config_text(live.path.read_text(encoding="utf-8"))
                 except OSError as exc:
                     self._send(500, "text/plain; charset=utf-8", str(exc))
                     return
@@ -318,12 +326,16 @@ def _handler(live: LiveState):
                 self._send(404, "text/plain; charset=utf-8", "not found")
 
         def do_PUT(self) -> None:
+            if not self._authorize():
+                return
             path = urlparse(self.path).path
             if path == "/api/config":
                 text = self._read(256 * 1024)
                 if text is None:
                     return
                 try:
+                    existing = live.path.read_text(encoding="utf-8")
+                    text = keep_config_secrets(text, existing)
                     config = save_config_text(live.path, text)
                 except ConfigError as exc:
                     self._send(400, "text/plain; charset=utf-8", str(exc))
@@ -365,6 +377,8 @@ def _handler(live: LiveState):
                     self._send(400, "text/plain; charset=utf-8", "config JSON is not valid")
                     return
                 try:
+                    existing = live.path.read_text(encoding="utf-8")
+                    payload = keep_mapping_secrets(payload, existing)
                     config = save_config_mapping(live.path, payload)
                 except ConfigError as exc:
                     self._send(400, "text/plain; charset=utf-8", str(exc))
@@ -378,6 +392,8 @@ def _handler(live: LiveState):
             self._send(404, "text/plain; charset=utf-8", "not found")
 
         def do_POST(self) -> None:
+            if not self._authorize():
+                return
             if urlparse(self.path).path != "/api/center":
                 self._send(404, "text/plain; charset=utf-8", "not found")
                 return
@@ -407,6 +423,24 @@ def _handler(live: LiveState):
             _apply_saved(live, config)
             self._send(204, "text/plain; charset=utf-8", "")
 
+        def _authorize(self) -> bool:
+            password = _current_password(live)
+            if not password:
+                self._send(403, "text/plain; charset=utf-8", "web password is not configured")
+                return False
+            given = _basic_password(self.headers.get("Authorization", ""))
+            if given is None or not hmac.compare_digest(
+                given.encode("utf-8"), password.encode("utf-8")
+            ):
+                self._send(
+                    401,
+                    "text/plain; charset=utf-8",
+                    "password required",
+                    authenticate=True,
+                )
+                return False
+            return True
+
         def _read(self, limit: int) -> str | None:
             try:
                 length = int(self.headers.get("Content-Length", "0"))
@@ -428,12 +462,18 @@ def _handler(live: LiveState):
             content_type: str,
             body: str | bytes,
             download: str | None = None,
+            authenticate: bool = False,
         ) -> None:
             data = body.encode("utf-8") if isinstance(body, str) else body
             self.send_response(status)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", "no-store")
+            if authenticate:
+                self.send_header(
+                    "WWW-Authenticate",
+                    'Basic realm="PTZ controller", charset="UTF-8"',
+                )
             if download:
                 self.send_header(
                     "Content-Disposition",
@@ -443,3 +483,22 @@ def _handler(live: LiveState):
             self.wfile.write(data)
 
     return Handler
+
+
+def _current_password(live: LiveState) -> str | None:
+    if live.config_error is not None:
+        return peek_web_password(live.path)
+    return live.get_config().web.password
+
+
+def _basic_password(header: str) -> str | None:
+    if not header.startswith("Basic "):
+        return None
+    try:
+        decoded = base64.b64decode(header[6:].strip(), validate=True).decode("utf-8")
+    except (ValueError, UnicodeDecodeError):
+        return None
+    _user, separator, password = decoded.partition(":")
+    if not separator:
+        return None
+    return password

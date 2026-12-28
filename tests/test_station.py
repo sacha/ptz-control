@@ -22,7 +22,7 @@ from ptz_controller.station_proto import (
     encode_status,
 )
 
-MOTION = "50545a310101010161000000010363616d1388000000000000"
+SECRET = "s"
 
 
 def _move(station, seq, camera, *, active, pan=0.0, tilt=0.0, zoom=0.0):
@@ -31,30 +31,39 @@ def _move(station, seq, camera, *, active, pan=0.0, tilt=0.0, zoom=0.0):
 
 def test_motion_frame_bytes_and_roundtrip():
     packet = MotionPacket("a", 1, "cam", True, 0.5, 0.0, 0.0, 0, 0)
-    encoded = encode_motion(packet)
-    assert encoded.hex() == MOTION
-    assert decode(encoded) == packet
+    encoded = encode_motion(packet, SECRET)
+    assert encoded[:4] == b"PTZ1"
+    assert encoded[4] == 2
+    assert decode(encoded, SECRET) == packet
+    with pytest.raises(ValueError, match="secret"):
+        decode(encoded, "other")
+    with pytest.raises(ValueError, match="secret"):
+        decode(encoded, "")
 
 
 def test_action_status_and_poll_roundtrip():
     action = ActionPacket("a", 2, "cam", "preset_recall", 4)
-    assert decode(encode_action(action)) == action
-    status = encode_status("pi-1", [LeaseView("cam", "pi-2", 250)])
-    decoded = decode(status)
+    assert decode(encode_action(action, SECRET), SECRET) == action
+    status = encode_status("pi-1", [LeaseView("cam", "pi-2", 250)], SECRET)
+    decoded = decode(status, SECRET)
     assert decoded.station == "pi-1"
     assert decoded.leases == (LeaseView("cam", "pi-2", 250),)
-    poll = encode_poll("pi-1", 0)
-    assert poll[4] == 1 and poll[5] == 4
-    assert decode(poll).station == "pi-1"
+    poll = encode_poll("pi-1", 0, SECRET)
+    assert poll[4] == 2 and poll[5] == 4
+    assert decode(poll, SECRET).station == "pi-1"
 
 
 def test_bad_frames_are_rejected():
+    packet = encode_motion(_move("a", 1, "cam", active=True, pan=0.5), SECRET)
     with pytest.raises(ValueError):
-        decode(b"NOPE")
+        decode(b"NOPE", SECRET)
     with pytest.raises(ValueError):
-        decode(bytes.fromhex(MOTION) + b"\x00")
+        decode(packet + b"\x00", SECRET)
     with pytest.raises(ValueError):
-        encode_action(ActionPacket("a", 1, "cam", "not_a_real_action", 0))
+        encode_action(ActionPacket("a", 1, "cam", "not_a_real_action", 0), SECRET)
+    version_one = bytes.fromhex("50545a310101010161000000010363616d1388000000000000")
+    with pytest.raises(ValueError, match="version"):
+        decode(version_one, SECRET)
 
 
 def test_last_active_station_wins_and_a_resting_stick_does_not_cancel():
@@ -100,12 +109,12 @@ def test_remote_motion_is_written_to_the_serial_camera():
     pelco = PelcoD(address=2, writer=(frames := []).append)
     other = PelcoD(address=1, writer=(other_frames := []).append)
     owner = SerialOwner("pi-1", Arbiter(0.4), CameraBank({"cam2": pelco, "astra": other}))
-    packet = decode(encode_motion(_move("pi-2", 1, "cam2", active=True, pan=1.0)))
+    packet = decode(encode_motion(_move("pi-2", 1, "cam2", active=True, pan=1.0), SECRET), SECRET)
     assert owner.handle(packet, 0.0)
     assert frames
     assert frames[-1][1] == 2
     assert other_frames == []
-    resting = decode(encode_motion(_move("pi-3", 1, "cam2", active=False)))
+    resting = decode(encode_motion(_move("pi-3", 1, "cam2", active=False), SECRET), SECRET)
     assert not owner.handle(resting, 0.1)
     assert len(frames) == 1
 
@@ -134,11 +143,11 @@ def test_udp_owner_replies_with_the_lease_and_writes_serial():
         remote = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         remote.settimeout(2)
         remote.sendto(
-            encode_motion(_move("pi-2", 7, "cam", active=True, pan=1.0)),
+            encode_motion(_move("pi-2", 7, "cam", active=True, pan=1.0), SECRET),
             sock.getsockname(),
         )
         reply, _addr = remote.recvfrom(2048)
-        status = decode(reply)
+        status = decode(reply, SECRET)
         assert status.leases[0].owner == "pi-2"
         assert status.leases[0].camera == "cam"
         deadline = time.monotonic() + 2
@@ -230,5 +239,10 @@ joystick:
   zoom: {code: null, deadzone: 0, expo: 0}
 cameras:
   - {id: cam, protocol: pelco_d, address: 1, port: /dev/ttyUSB0}
+station:
+  id: pi-1
+  serial_owner: pi-1
+  serial_host: 127.0.0.1
+  secret: s
 """
     )

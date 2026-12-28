@@ -111,10 +111,12 @@ station:
   serial_port: {udp_port}
   listen_host: 127.0.0.1
   hold_seconds: 0.2
+  secret: change-me-station
 web:
   enabled: true
   host: 127.0.0.1
   port: {web_port}
+  password: change-me-web
 buttons: []
 """,
         encoding="utf-8",

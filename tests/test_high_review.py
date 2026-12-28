@@ -24,6 +24,8 @@ from ptz_controller.service import serve
 from ptz_controller.station import StickOutput
 from ptz_controller.station_proto import MotionPacket, decode, encode_motion, encode_poll
 
+STATION_SECRET = "change-me-station"
+
 
 class FakeStick:
     def __init__(self, path: str, values: dict[int, int]) -> None:
@@ -191,10 +193,12 @@ station:
   serial_port: {udp_port}
   listen_host: 127.0.0.1
   hold_seconds: 0.2
+  secret: change-me-station
 web:
   enabled: true
   host: 127.0.0.1
   port: {web_port}
+  password: change-me-web
 {buttons}"""
 
 
@@ -263,9 +267,9 @@ default_camera: cam
     assert sent[-1].pan == 1.0
     assert sent[-1].tilt == -1.0
     assert sent[-1].zoom == 1.0
-    encode_motion(sent[-1])
+    encode_motion(sent[-1], STATION_SECRET)
     stick.motion_on_camera("cam", 1.5, 0.0, 0.0, 0, 0, active=True)
-    encode_motion(sent[-1])
+    encode_motion(sent[-1], STATION_SECRET)
     assert sent[-1].pan == 1.0
 
 
@@ -584,7 +588,7 @@ def test_failed_bind_reload_recovers_without_another_save(tmp_path, monkeypatch)
 
 
 def _probe_owner(probe: socket.socket, port: int) -> bool:
-    probe.sendto(encode_poll("pi-2", 0), ("127.0.0.1", port))
+    probe.sendto(encode_poll("pi-2", 0, STATION_SECRET), ("127.0.0.1", port))
     try:
         data, _addr = probe.recvfrom(2048)
     except TimeoutError:
@@ -624,10 +628,12 @@ station:
   serial_port: {owner_port}
   listen_host: 127.0.0.1
   hold_seconds: 0.2
+  secret: change-me-station
 web:
   enabled: true
   host: 127.0.0.1
   port: {web_port}
+  password: change-me-web
 buttons: []
 """,
         encoding="utf-8",
@@ -649,7 +655,7 @@ buttons: []
             except TimeoutError:
                 continue
             try:
-                message = decode(data)
+                message = decode(data, STATION_SECRET)
             except ValueError:
                 continue
             if isinstance(message, MotionPacket) and message.active:
@@ -657,7 +663,7 @@ buttons: []
                 break
         assert packet is not None
         assert -1.0 <= packet.pan <= 1.0
-        encode_motion(packet)
+        encode_motion(packet, STATION_SECRET)
         assert thread.is_alive()
     finally:
         stop.set()

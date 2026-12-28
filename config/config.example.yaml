@@ -114,7 +114,8 @@ default_camera: astra
 # Copy this file to every Pi and change station.id. The Pi whose id equals
 # serial_owner is the one with the USB RS-485 dongle plugged in. serial_host
 # is how the other Pis reach that dongle. listen_host is what the owner binds.
-# There is no shared secret.
+# secret is required on every station packet. Use the same value on every Pi.
+# Change the example secret before putting this file on a Pi.
 station:
   id: pi-1
   serial_owner: pi-1
@@ -122,14 +123,17 @@ station:
   serial_port: 47000
   listen_host: 0.0.0.0
   hold_seconds: 0.4
+  secret: change-me-station
 
-# Debug page for the LAN. No password. Do not forward this port.
+# Debug page for the LAN. password is required. Do not forward this port.
+# Change the example password before putting this file on a Pi.
 # serial_limit is how many latest serial commands the Serial tab shows.
 # Allowed values: 10, 25, 50, or 100. Changing it applies on save.
 web:
   enabled: true
   host: 0.0.0.0
   port: 8080
+  password: change-me-web
   # How many latest serial commands the Serial tab keeps. Allowed: 10, 25, 50, 100.
   serial_limit: 50
 

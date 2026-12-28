@@ -91,6 +91,7 @@ class StationConfig:
     serial_port: int
     listen_host: str
     hold_seconds: float
+    secret: str | None = None
 
 
 @dataclass(frozen=True)
@@ -99,6 +100,7 @@ class WebConfig:
     host: str
     port: int
     serial_limit: int = DEFAULT_SERIAL_LIMIT
+    password: str | None = None
 
 
 @dataclass(frozen=True)
@@ -122,8 +124,10 @@ class AppConfig:
 
 
 DEFAULT_WEB = WebConfig(
-    enabled=True, host="0.0.0.0", port=8080, serial_limit=DEFAULT_SERIAL_LIMIT
+    enabled=True, host="0.0.0.0", port=8080, serial_limit=DEFAULT_SERIAL_LIMIT, password=None
 )
+MAX_WEB_PASSWORD = 256
+MAX_STATION_SECRET = 64
 
 _FALLBACK_YAML = """
 joystick:
@@ -176,6 +180,7 @@ def fallback_config(web: WebConfig | None = None) -> AppConfig:
             host=chosen.host,
             port=chosen.port,
             serial_limit=chosen.serial_limit,
+            password=chosen.password,
         ),
     )
 
@@ -184,22 +189,378 @@ def peek_web_config(path: str | Path) -> WebConfig:
     """Read web bind settings without requiring the rest of the file to be valid."""
 
     source = Path(path)
+    password = peek_web_password(source)
     try:
         raw = yaml.safe_load(source.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, yaml.YAMLError):
-        return DEFAULT_WEB
+        return replace(DEFAULT_WEB, password=password)
     if not isinstance(raw, dict):
-        return DEFAULT_WEB
+        return replace(DEFAULT_WEB, password=password)
     try:
         parsed = _web(raw.get("web"))
     except ConfigError:
-        return DEFAULT_WEB
+        return replace(DEFAULT_WEB, password=password)
     return WebConfig(
         enabled=True,
         host=parsed.host,
         port=parsed.port,
         serial_limit=parsed.serial_limit,
+        password=parsed.password if parsed.password is not None else password,
     )
+
+
+def peek_web_password(path: str | Path) -> str | None:
+    """Return web.password when it can be read from the file, even if the rest is invalid."""
+
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+    return peek_web_password_text(text)
+
+
+def peek_web_password_text(text: str) -> str | None:
+    password, _secret = peek_config_secrets(text)
+    return password
+
+
+def peek_config_secrets(text: str) -> tuple[str | None, str | None]:
+    """Read web.password and station.secret from YAML text when those keys can be read."""
+
+    password = None
+    secret = None
+    try:
+        raw = yaml.safe_load(text)
+    except yaml.YAMLError:
+        raw = None
+    if isinstance(raw, dict):
+        web = raw.get("web")
+        if isinstance(web, dict):
+            password = _peek_secret_value(web.get("password"), MAX_WEB_PASSWORD)
+        station = raw.get("station")
+        if isinstance(station, dict):
+            secret = _peek_secret_value(station.get("secret"), MAX_STATION_SECRET)
+        if password is not None or secret is not None:
+            return password, secret
+    return _peek_secrets_from_lines(text)
+
+
+def _peek_secret_value(value: object, maximum: int) -> str | None:
+    if not isinstance(value, str) or value == "":
+        return None
+    raw = value.encode("utf-8")
+    if len(raw) > maximum or any(ord(char) < 32 for char in value):
+        return None
+    return value
+
+
+def _peek_secrets_from_lines(text: str) -> tuple[str | None, str | None]:
+    password = None
+    secret = None
+    try:
+        lines = text.splitlines()
+    except Exception:
+        return None, None
+    stack: list[tuple[int, str]] = []
+    for line in lines:
+        try:
+            parsed = _yaml_key(line)
+        except ConfigError:
+            continue
+        if parsed is None:
+            continue
+        indent, key, inline = parsed
+        while stack and indent <= stack[-1][0]:
+            stack.pop()
+        parents = [name for _, name in stack]
+        value = _yaml_scalar(line)
+        if parents == ["web"] and key == "password" and not inline:
+            password = _peek_secret_value(value, MAX_WEB_PASSWORD)
+        elif parents == ["station"] and key == "secret" and not inline:
+            secret = _peek_secret_value(value, MAX_STATION_SECRET)
+        stack.append((indent, key))
+    return password, secret
+
+
+def _yaml_scalar(line: str) -> str | None:
+    code = _strip_yaml_comment(line).strip()
+    if ":" not in code:
+        return None
+    value = code.split(":", 1)[1].strip()
+    if not value or value in {"null", "~", "Null", "NULL"}:
+        return None
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in {'"', "'"}:
+        return value[1:-1]
+    return value
+
+
+def redact_config_mapping(mapping: dict) -> dict:
+    """Copy a config mapping without the web password or station secret."""
+
+    redacted = dict(mapping)
+    web = redacted.get("web")
+    if isinstance(web, dict):
+        web = dict(web)
+        web.pop("password", None)
+        redacted["web"] = web
+    station = redacted.get("station")
+    if isinstance(station, dict):
+        station = dict(station)
+        station.pop("secret", None)
+        redacted["station"] = station
+    return redacted
+
+
+def redact_config_text(text: str) -> str:
+    """Return YAML with web.password and station.secret removed. Comments stay when possible."""
+
+    try:
+        lines = text.splitlines(keepends=True)
+    except Exception:
+        return text
+    stack: list[tuple[int, str]] = []
+    kept: list[str] = []
+    for line in lines:
+        try:
+            parsed = _yaml_key(line)
+        except ConfigError:
+            kept.append(line)
+            continue
+        if parsed is not None:
+            indent, key, inline = parsed
+            while stack and indent <= stack[-1][0]:
+                stack.pop()
+            parents = [name for _, name in stack]
+            if not inline and (
+                (parents == ["web"] and key == "password")
+                or (parents == ["station"] and key == "secret")
+            ):
+                continue
+            stack.append((indent, key))
+        kept.append(line)
+    redacted = "".join(kept)
+    password, secret = peek_config_secrets(redacted)
+    if password is None and secret is None:
+        return redacted
+    try:
+        raw = yaml.safe_load(text)
+    except yaml.YAMLError:
+        return redacted
+    if not isinstance(raw, dict):
+        return redacted
+    return yaml.safe_dump(
+        redact_config_mapping(raw),
+        sort_keys=False,
+        default_flow_style=False,
+        allow_unicode=True,
+    )
+
+
+def keep_config_secrets(new_text: str, existing_text: str) -> str:
+    """Fill a blank or omitted password or station secret from the file already on disk."""
+
+    new_password, new_secret = peek_config_secrets(new_text)
+    old_password, old_secret = peek_config_secrets(existing_text)
+    updated = new_text
+    if not new_password and old_password:
+        updated = _restore_section_secret(
+            updated, existing_text, "web", "password", old_password
+        )
+    if not new_secret and old_secret:
+        updated = _restore_section_secret(
+            updated, existing_text, "station", "secret", old_secret
+        )
+    return updated
+
+
+def _restore_section_secret(
+    new_text: str, existing_text: str, section: str, key: str, value: str
+) -> str:
+    """Put a kept secret back, preferring the line and place it had on disk."""
+
+    cleaned = _drop_blank_section_key(new_text, section, key)
+    line, previous = _yaml_section_line(existing_text, section, key)
+    if line is None:
+        return _upsert_yaml_key(cleaned, section, key, value)
+    return _insert_section_line(cleaned, section, line, previous)
+
+
+def _drop_blank_section_key(text: str, section: str, key: str) -> str:
+    lines = text.splitlines(keepends=True)
+    stack: list[tuple[int, str]] = []
+    kept: list[str] = []
+    for line in lines:
+        try:
+            parsed = _yaml_key(line)
+        except ConfigError:
+            kept.append(line)
+            continue
+        if parsed is not None:
+            indent, name, inline = parsed
+            while stack and indent <= stack[-1][0]:
+                stack.pop()
+            parents = [item for _, item in stack]
+            if parents == [section] and name == key and not inline:
+                if _yaml_scalar(line) in {None, ""}:
+                    continue
+            stack.append((indent, name))
+        kept.append(line)
+    return "".join(kept)
+
+
+def _yaml_section_line(text: str, section: str, key: str) -> tuple[str | None, str | None]:
+    stack: list[tuple[int, str]] = []
+    previous: str | None = None
+    found: str | None = None
+    found_previous: str | None = None
+    in_section = False
+    section_indent: int | None = None
+    for line in text.splitlines(keepends=True):
+        try:
+            parsed = _yaml_key(line)
+        except ConfigError:
+            continue
+        if parsed is None:
+            continue
+        indent, name, inline = parsed
+        while stack and indent <= stack[-1][0]:
+            stack.pop()
+        parents = [item for _, item in stack]
+        if not parents and name == section and not inline:
+            in_section = True
+            section_indent = indent
+            previous = None
+        elif in_section and section_indent is not None and indent <= section_indent:
+            in_section = False
+        if in_section and parents == [section] and name == key and not inline:
+            found = line if line.endswith("\n") else line + "\n"
+            found_previous = previous
+        if in_section and parents == [section] and not inline:
+            previous = name
+        stack.append((indent, name))
+    return found, found_previous
+
+
+def _insert_section_line(text: str, section: str, line: str, previous: str | None) -> str:
+    lines = text.splitlines(keepends=True)
+    stack: list[tuple[int, str]] = []
+    section_header: int | None = None
+    after_previous: int | None = None
+    last_child: int | None = None
+    in_section = False
+    section_indent: int | None = None
+    for index, current in enumerate(lines):
+        try:
+            parsed = _yaml_key(current)
+        except ConfigError:
+            continue
+        if parsed is None:
+            continue
+        indent, name, inline = parsed
+        while stack and indent <= stack[-1][0]:
+            stack.pop()
+        parents = [item for _, item in stack]
+        if not parents and name == section and not inline:
+            section_header = index
+            in_section = True
+            section_indent = indent
+        elif in_section and section_indent is not None and indent <= section_indent:
+            in_section = False
+        if in_section and parents == [section] and not inline:
+            last_child = index
+            if previous is not None and name == previous:
+                after_previous = index
+        stack.append((indent, name))
+    ending = line if line.endswith("\n") else line + "\n"
+    if section_header is None:
+        prefix = "" if text.endswith("\n") or not text else "\n"
+        return f"{text}{prefix}{section}:\n{ending}"
+    if after_previous is not None:
+        insert_at = after_previous + 1
+    elif last_child is not None:
+        insert_at = last_child + 1
+    else:
+        insert_at = section_header + 1
+    lines.insert(insert_at, ending)
+    return "".join(lines)
+
+
+def keep_mapping_secrets(mapping: object, existing_text: str) -> object:
+    if not isinstance(mapping, dict):
+        return mapping
+    kept = dict(mapping)
+    old_password, old_secret = peek_config_secrets(existing_text)
+    web = kept.get("web")
+    if isinstance(web, dict):
+        web = dict(web)
+        password = web.get("password")
+        if (password is None or password == "") and old_password:
+            web["password"] = old_password
+        kept["web"] = web
+    elif old_password:
+        kept["web"] = {"password": old_password}
+    station = kept.get("station")
+    if isinstance(station, dict):
+        station = dict(station)
+        secret = station.get("secret")
+        if (secret is None or secret == "") and old_secret:
+            station["secret"] = old_secret
+        kept["station"] = station
+    return kept
+
+
+def _upsert_yaml_key(text: str, section: str, key: str, value: str) -> str:
+    quoted = yaml.safe_dump(value, default_style='"').strip()
+    lines = text.splitlines(keepends=True)
+    stack: list[tuple[int, str]] = []
+    section_header: tuple[int, int] | None = None
+    key_index: int | None = None
+    for index, line in enumerate(lines):
+        try:
+            parsed = _yaml_key(line)
+        except ConfigError:
+            continue
+        if parsed is None:
+            continue
+        indent, name, inline = parsed
+        while stack and indent <= stack[-1][0]:
+            stack.pop()
+        parents = [item for _, item in stack]
+        if not parents and name == section:
+            if inline:
+                raise ConfigError(f"{section} must be a block so {key} can be kept")
+            section_header = (index, indent)
+        elif parents == [section] and name == key:
+            key_index = index
+        stack.append((indent, name))
+    ending = "\n"
+    if key_index is not None:
+        ending = _line_ending(lines[key_index]) or "\n"
+        indent = len(lines[key_index]) - len(lines[key_index].lstrip(" "))
+        lines[key_index] = f"{' ' * indent}{key}: {quoted}{ending}"
+        return "".join(lines)
+    if section_header is None:
+        prefix = "" if text.endswith("\n") or not text else "\n"
+        return f"{text}{prefix}{section}:\n  {key}: {quoted}\n"
+    header_index, header_indent = section_header
+    child_indent = header_indent + 2
+    for line in lines[header_index + 1 :]:
+        try:
+            parsed = _yaml_key(line)
+        except ConfigError:
+            continue
+        if parsed is None:
+            continue
+        indent, _name, _inline = parsed
+        if indent <= header_indent:
+            break
+        child_indent = indent
+        break
+    ending = _line_ending(lines[header_index]) or "\n"
+    lines.insert(header_index + 1, f"{' ' * child_indent}{key}: {quoted}{ending}")
+    if lines and not lines[-1].endswith("\n"):
+        lines[-1] += "\n"
+    return "".join(lines)
 
 
 def loads_config(text: str) -> AppConfig:
@@ -352,7 +713,7 @@ def form_config_mapping(text: str) -> dict:
     web["serial_limit"] = config.web.serial_limit
     mapping["web"] = web
     mapping.setdefault("macros", [])
-    return mapping
+    return redact_config_mapping(mapping)
 
 
 def load_form_config_mapping(path: str | Path) -> dict:
@@ -391,7 +752,11 @@ def save_serial_limit(path: str | Path, limit: object) -> AppConfig:
     web = dict(mapping.get("web") or {})
     web["serial_limit"] = limit
     mapping["web"] = web
-    return save_config_mapping(path, mapping)
+    try:
+        existing = Path(path).read_text(encoding="utf-8")
+    except OSError:
+        existing = ""
+    return save_config_mapping(path, keep_mapping_secrets(mapping, existing))
 
 
 def _joystick(raw: object) -> JoystickConfig:
@@ -748,7 +1113,15 @@ def _station(raw: object) -> StationConfig | None:
     data = _mapping(raw, "station")
     _reject_unknown(
         data,
-        {"id", "serial_owner", "serial_host", "serial_port", "listen_host", "hold_seconds"},
+        {
+            "id",
+            "serial_owner",
+            "serial_host",
+            "serial_port",
+            "listen_host",
+            "hold_seconds",
+            "secret",
+        },
         "station",
     )
     hold = data.get("hold_seconds", 0.4)
@@ -764,6 +1137,7 @@ def _station(raw: object) -> StationConfig | None:
         ),
         listen_host=_str(data.get("listen_host", "0.0.0.0"), "station.listen_host"),
         hold_seconds=float(hold),
+        secret=_optional_secret(data.get("secret"), "station.secret", MAX_STATION_SECRET),
     )
 
 
@@ -771,7 +1145,7 @@ def _web(raw: object) -> WebConfig:
     if raw is None:
         raw = {}
     data = _mapping(raw, "web")
-    _reject_unknown(data, {"enabled", "host", "port", "serial_limit"}, "web")
+    _reject_unknown(data, {"enabled", "host", "port", "serial_limit", "password"}, "web")
     serial_limit = data.get("serial_limit", DEFAULT_SERIAL_LIMIT)
     if isinstance(serial_limit, bool) or serial_limit not in SERIAL_LIMITS:
         allowed = ", ".join(str(item) for item in SERIAL_LIMITS)
@@ -781,6 +1155,7 @@ def _web(raw: object) -> WebConfig:
         host=_str(data.get("host", "0.0.0.0"), "web.host"),
         port=_int(data.get("port", 8080), "web.port", minimum=1, maximum=65535),
         serial_limit=serial_limit,
+        password=_optional_secret(data.get("password"), "web.password", MAX_WEB_PASSWORD),
     )
 
 
@@ -1172,6 +1547,21 @@ def _optional_str(value: object, where: str) -> str | None:
     if value is None:
         return None
     return _str(value, where)
+
+
+def _optional_secret(value: object, where: str, maximum: int) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ConfigError(f"{where} must be a string")
+    if value == "":
+        return None
+    raw = value.encode("utf-8")
+    if len(raw) > maximum:
+        raise ConfigError(f"{where} must be at most {maximum} bytes")
+    if any(ord(char) < 32 for char in value):
+        raise ConfigError(f"{where} contains a control character")
+    return value
 
 
 def _step_amount(value: object, where: str) -> float:
