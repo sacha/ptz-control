@@ -456,6 +456,7 @@ body.binding-dragging .drag-handle { cursor: grabbing; }
 }
 
 .advanced-row,
+.backup-row,
 .section-heading,
 .section-legend,
 .card-title,
@@ -466,6 +467,10 @@ body.binding-dragging .drag-handle { cursor: grabbing; }
   align-items: center;
   gap: 0.35rem 0.45rem;
 }
+
+.backup-row { margin: 0.6rem 0 0.8rem; }
+
+#restore-file { display: none; }
 
 .advanced-row { flex-wrap: nowrap; }
 
