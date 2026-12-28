@@ -12,7 +12,7 @@ from evdev.device import AbsInfo
 
 from ptz_controller.config import AxisConfig, JoystickConfig
 from ptz_controller.joystick import DeviceNotFound, _print_device, dump_devices, open_joystick
-from ptz_controller.service import serve
+from ptz_controller.service import _session_timeout, serve
 
 PANEL = "Mad Catz Saitek Side Panel Control Deck"
 PANEL_PATH = "/dev/input/event4"
@@ -165,6 +165,17 @@ def _wait_for(url: str, timeout: float = 5.0) -> bytes:
             last_error = exc
             time.sleep(0.05)
     raise AssertionError(f"web server did not start: {last_error}")
+
+
+def test_session_timeout_stays_at_least_10ms():
+    assert _session_timeout(10) == 0.05
+    assert _session_timeout(20) == 0.05
+    assert _session_timeout(50) == 0.02
+    assert _session_timeout(100) == 0.01
+    assert _session_timeout(100000) == 0.01
+    assert _session_timeout(float("inf")) == 0.05
+    assert _session_timeout(float("nan")) == 0.05
+    assert _session_timeout(0) == 0.05
 
 
 def test_wrong_joystick_path_keeps_web_up_and_retries(tmp_path, caplog):

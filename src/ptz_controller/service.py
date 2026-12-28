@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import os
 import queue
 import select
@@ -366,7 +367,7 @@ def _session(device, live, stick, mapper, trigger, owner, control, stop) -> None
             watched = _watch(device, config)
             raw = _raw_values(watched, raw)
             stick_set.sync(config, raw, watched)
-        timeout = min(0.05, 1.0 / config.joystick.repeat_hz)
+        timeout = _session_timeout(config.joystick.repeat_hz)
         readable, _, _ = select.select([device.fd], [], [], timeout)
         if readable:
             try:
@@ -581,6 +582,18 @@ def _client(config: AppConfig) -> CompanionClient:
         config.companion.actions,
         timeout=config.companion.timeout_seconds,
     )
+
+
+def _session_timeout(repeat_hz: float) -> float:
+    """Seconds to wait for joystick events before the next control tick.
+
+    The wait is at least 10 ms so a huge or infinite repeat_hz cannot turn
+    ``select`` into a busy loop. The normal ceiling stays 50 ms.
+    """
+
+    if not math.isfinite(repeat_hz) or repeat_hz <= 0:
+        return 0.05
+    return min(0.05, max(0.01, 1.0 / repeat_hz))
 
 
 def _sleep(seconds: float, stop: threading.Event) -> None:

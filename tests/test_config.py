@@ -470,6 +470,48 @@ joystick:
     assert load_config(path).joystick.fine_speed == 0.75
 
 
+def test_repeat_hz_must_be_finite_and_bounded(tmp_path):
+    path = tmp_path / "config.yaml"
+    path.write_text(
+        """
+joystick:
+  name_contains: panel
+  repeat_hz: 10
+  pan: {code: null, deadzone: 0, expo: 0}
+  tilt: {code: null, deadzone: 0, expo: 0}
+  zoom: {code: null, deadzone: 0, expo: 0}
+""",
+        encoding="utf-8",
+    )
+    assert load_config(path).joystick.repeat_hz == 10
+    path.write_text(
+        """
+joystick:
+  name_contains: panel
+  repeat_hz: 100
+  pan: {code: null, deadzone: 0, expo: 0}
+  tilt: {code: null, deadzone: 0, expo: 0}
+  zoom: {code: null, deadzone: 0, expo: 0}
+""",
+        encoding="utf-8",
+    )
+    assert load_config(path).joystick.repeat_hz == 100
+    for value in ("0", "-1", ".inf", ".nan", "1000", "false"):
+        path.write_text(
+            f"""
+joystick:
+  name_contains: panel
+  repeat_hz: {value}
+  pan: {{code: null, deadzone: 0, expo: 0}}
+  tilt: {{code: null, deadzone: 0, expo: 0}}
+  zoom: {{code: null, deadzone: 0, expo: 0}}
+""",
+            encoding="utf-8",
+        )
+        with pytest.raises(ConfigError, match="repeat_hz"):
+            load_config(path)
+
+
 def test_fine_speed_must_be_positive(tmp_path):
     path = tmp_path / "config.yaml"
     for value in ("0", "-0.5", "false", "fast"):
