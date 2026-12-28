@@ -125,7 +125,8 @@ station:
   hold_seconds: 0.4
   secret: change-me-station
 
-# Debug page for the LAN. password is required. Do not forward this port.
+# Debug page for the LAN. A blank or omitted password leaves the UI open.
+# Set password to require it for every web function. Do not forward this port.
 # Change the example password before putting this file on a Pi.
 # serial_limit is how many latest serial commands the Serial tab shows.
 # Allowed values: 10, 25, 50, or 100. Changing it applies on save.

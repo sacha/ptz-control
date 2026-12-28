@@ -107,21 +107,13 @@ def test_invalid_yaml_still_starts_web(tmp_path):
     path.write_text(original, encoding="utf-8")
     stop, thread = _start(path)
     try:
-        deadline = time.monotonic() + 5.0
-        last_error: Exception | None = None
-        denied = False
-        while time.monotonic() < deadline:
-            try:
-                urllib.request.urlopen("http://127.0.0.1:8080/", timeout=0.5)
-                raise AssertionError("unreadable config opened the web UI")
-            except urllib.error.HTTPError as exc:
-                assert exc.code == 403
-                denied = True
-                break
-            except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
-                last_error = exc
-                time.sleep(0.05)
-        assert denied, f"web server did not start: {last_error}"
+        page = _wait_for("http://127.0.0.1:8080/").decode()
+        assert "PTZ controller" in page
+        assert 'id="open-access"' in page
+        assert "No web password is set." in page
+        state = json.loads(_wait_for("http://127.0.0.1:8080/api/state"))
+        assert state["control_enabled"] is False
+        assert state["config_error"]
         assert path.read_text(encoding="utf-8") == original
         assert thread.is_alive()
     finally:

@@ -62,6 +62,19 @@ def test_example_config_loads_with_axes_unset():
     assert scene.edge == "press"
 
 
+def test_blank_or_missing_web_password_loads_as_unset(tmp_path):
+    path = tmp_path / "config.yaml"
+    text = EXAMPLE.read_text(encoding="utf-8")
+    path.write_text(text.replace("  password: change-me-web\n", ""), encoding="utf-8")
+    assert load_config(path).web.password is None
+    blank = text.replace("  password: change-me-web\n", '  password: ""\n')
+    path.write_text(blank, encoding="utf-8")
+    assert load_config(path).web.password is None
+    unset = text.replace("  password: change-me-web\n", "  password: null\n")
+    path.write_text(unset, encoding="utf-8")
+    assert load_config(path).web.password is None
+
+
 def test_two_serial_protocols_cannot_share_a_port(tmp_path):
     path = tmp_path / "config.yaml"
     path.write_text(
