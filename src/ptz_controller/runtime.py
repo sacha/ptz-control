@@ -6,6 +6,8 @@ import threading
 from pathlib import Path
 
 from ptz_controller.config import AppConfig, owns_serial
+from ptz_controller.joystick import configured_joystick_is_panel
+from ptz_controller.panel_controls import is_farm_sim_side_panel, panel_code_labels
 from ptz_controller.serial_monitor import SerialMonitor
 
 
@@ -42,6 +44,10 @@ class LiveState:
         self.serial_monitor = SerialMonitor(limit=config.web.serial_limit)
         self.config_error = config_error
         self.control_enabled = config_error is None
+        self.joystick_present = False
+        self.joystick_open_name: str | None = None
+        self.joystick_vendor: int | None = None
+        self.joystick_product: int | None = None
 
     def get_config(self) -> AppConfig:
         with self._lock:
@@ -78,6 +84,65 @@ class LiveState:
     def set_leases(self, leases: list[dict]) -> None:
         with self._lock:
             self.leases = leases
+
+    def set_joystick(
+        self,
+        *,
+        present: bool,
+        name: str | None = None,
+        vendor: int | None = None,
+        product: int | None = None,
+    ) -> None:
+        """Record the joystick the control loop currently has open, or that it is gone."""
+
+        with self._lock:
+            self.joystick_present = present
+            if present:
+                self.joystick_open_name = name
+                self.joystick_vendor = vendor
+                self.joystick_product = product
+            else:
+                self.joystick_open_name = None
+                self.joystick_vendor = None
+                self.joystick_product = None
+
+    def joystick_view(self) -> dict:
+        """Joystick identity for the debug page, without scanning input devices."""
+
+        with self._lock:
+            path = self.config.joystick.path
+            name_contains = self.config.joystick.name_contains
+            present = self.joystick_present
+            name = self.joystick_open_name
+            vendor = self.joystick_vendor
+            product = self.joystick_product
+        if present:
+            panel = is_farm_sim_side_panel(name=name, vendor=vendor, product=product)
+        else:
+            panel = configured_joystick_is_panel(path, name_contains, detected=[])
+        return {
+            "path": path,
+            "name_contains": name_contains,
+            "present": present,
+            "name": name,
+            "panel": panel,
+            "labels": panel_code_labels() if panel else {},
+        }
+
+    def serial_view(self) -> dict:
+        """Serial monitor payload for the debug page, from the in-memory log."""
+
+        with self._lock:
+            owns = self.owns_serial
+            limit = self.config.web.serial_limit
+        events = self.serial_monitor.snapshot()
+        if len(events) > limit:
+            events = events[-limit:]
+        return {
+            "owns_serial": owns,
+            "limit": limit,
+            "events": events,
+        }
 
     def replace_config(self, config: AppConfig) -> None:
         with self._lock:

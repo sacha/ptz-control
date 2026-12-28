@@ -181,6 +181,11 @@ def test_fine_axis_moves_more_slowly_and_hot_reloads(tmp_path, monkeypatch, capl
             lambda: "joystick open" in caplog.text,
             message="joystick session did not start",
         )
+        _wait_until(
+            lambda: _state(port)["joystick"]["present"] is True,
+            message="open joystick was not reported on /api/state",
+        )
+        assert _state(port)["joystick"]["name"] == "Fake Panel"
         mapping = json.loads(urllib.request.urlopen(f"http://127.0.0.1:{port}/api/config.json").read())
         mapping["joystick"]["pan"]["code"] = 0
         mapping["joystick"]["pan"]["fine_code"] = 3

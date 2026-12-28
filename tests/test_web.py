@@ -1,5 +1,6 @@
 import json
 import threading
+import time
 import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
@@ -941,7 +942,11 @@ def test_debug_page_serves_local_stylesheet_and_script_without_cdn(tmp_path):
         ):
             assert needle not in combined
         assert "const META = window.PTZ_META;" in script
-        assert "setInterval(tick, 250);" in script
+        assert "setInterval" not in script
+        assert "async function poll()" in script
+        assert "await tick();" in script
+        assert "window.setTimeout(poll, 250);" in script
+        assert 'id="joystick-presence"' in page
         assert 'data-tab="config"' in page
         assert "Advanced: edit YAML" in page
         assert "Save config" in page
@@ -1023,6 +1028,105 @@ def test_state_and_serial_polls_are_not_logged(tmp_path, caplog):
         assert "GET /api/state" not in caplog.text
         assert "GET /api/serial" not in caplog.text
         assert "GET /api/config" in caplog.text
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def test_state_and_serial_polls_do_not_scan_devices(tmp_path, monkeypatch):
+    path = tmp_path / "config.yaml"
+    path.write_text(EXAMPLE.read_text(encoding="utf-8"), encoding="utf-8")
+    live = LiveState(load_config(path), path)
+    live.serial_monitor.note_tx("/dev/ttyUSB0", bytes.fromhex("ff010000000001"))
+
+    def boom(*_args, **_kwargs):
+        raise AssertionError("poll scanned devices")
+
+    monkeypatch.setattr("ptz_controller.joystick.list_joysticks", boom)
+    monkeypatch.setattr("ptz_controller.joystick.joystick_choices", boom)
+    monkeypatch.setattr("ptz_controller.web.joystick_choices", boom)
+    monkeypatch.setattr("ptz_controller.serial_port.list_serial_ports", boom)
+    monkeypatch.setattr("ptz_controller.serial_port.serial_port_choices", boom)
+    monkeypatch.setattr("ptz_controller.web.serial_port_choices", boom)
+    httpd, port = _serve(live)
+    try:
+        started = time.monotonic()
+        for _ in range(25):
+            state = json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/api/state"))
+            serial = json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/api/serial"))
+        elapsed = time.monotonic() - started
+        assert state["joystick"]["panel"] is True
+        assert state["joystick"]["present"] is False
+        assert serial["events"]
+        assert serial["events"][-1]["direction"] == "tx"
+        assert elapsed < 1.0
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def test_state_uses_open_joystick_identity_without_scanning(tmp_path, monkeypatch):
+    path = tmp_path / "config.yaml"
+    path.write_text(EXAMPLE.read_text(encoding="utf-8"), encoding="utf-8")
+    live = LiveState(load_config(path), path)
+
+    def boom(*_args, **_kwargs):
+        raise AssertionError("poll scanned devices")
+
+    monkeypatch.setattr("ptz_controller.joystick.list_joysticks", boom)
+    httpd, port = _serve(live)
+    try:
+        live.set_joystick(
+            present=True,
+            name="Microsoft X-Box pad",
+            vendor=0x045E,
+            product=0x028E,
+        )
+        other = json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/api/state"))
+        assert other["joystick"]["present"] is True
+        assert other["joystick"]["name"] == "Microsoft X-Box pad"
+        assert other["joystick"]["panel"] is False
+        assert other["joystick"]["labels"] == {}
+        live.set_joystick(
+            present=True,
+            name="Mad Catz Saitek Side Panel Control Deck",
+            vendor=0x0738,
+            product=0x2218,
+        )
+        panel = json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/api/state"))
+        assert panel["joystick"]["present"] is True
+        assert panel["joystick"]["panel"] is True
+        assert panel["joystick"]["labels"]["304"] == "Button 1"
+        live.set_joystick(present=False)
+        missing = json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/api/state"))
+        assert missing["joystick"]["present"] is False
+        assert missing["joystick"]["panel"] is True
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def test_slow_device_scan_does_not_delay_state_or_serial(tmp_path, monkeypatch):
+    path = tmp_path / "config.yaml"
+    path.write_text(EXAMPLE.read_text(encoding="utf-8"), encoding="utf-8")
+    live = LiveState(load_config(path), path)
+
+    def slow_scan(*_args, **_kwargs):
+        time.sleep(0.4)
+        return []
+
+    monkeypatch.setattr("ptz_controller.joystick.list_joysticks", slow_scan)
+    monkeypatch.setattr("ptz_controller.serial_port.list_serial_ports", slow_scan)
+    httpd, port = _serve(live)
+    try:
+        started = time.perf_counter()
+        urllib.request.urlopen(f"http://127.0.0.1:{port}/api/state").read()
+        state_s = time.perf_counter() - started
+        started = time.perf_counter()
+        urllib.request.urlopen(f"http://127.0.0.1:{port}/api/serial").read()
+        serial_s = time.perf_counter() - started
+        assert state_s < 0.2
+        assert serial_s < 0.2
     finally:
         httpd.shutdown()
         httpd.server_close()

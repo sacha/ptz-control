@@ -214,6 +214,7 @@ web:
         assert thread.is_alive()
         assert "directory, not an evdev event node" in caplog.text
         assert str(bad_path) in caplog.text
+        assert state["joystick"]["present"] is False
     finally:
         stop.set()
         thread.join(timeout=3)

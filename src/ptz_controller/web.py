@@ -22,7 +22,7 @@ from ptz_controller.config import (
     update_axis_center,
 )
 from ptz_controller.joystick import configured_joystick_is_panel, joystick_choices
-from ptz_controller.panel_controls import panel_code_labels, panel_gui_payload
+from ptz_controller.panel_controls import panel_gui_payload
 from ptz_controller.protocols.visca_profiles import manufacturer_choices
 from ptz_controller.runtime import LiveState
 from ptz_controller.serial_port import serial_port_choices
@@ -81,6 +81,7 @@ PAGE = """<!DOCTYPE html>
 Restart the service to apply them. The file is already saved.</p>
 <div id="tab-joystick" class="tab-panel">
 <h2 id="joystick">Joystick</h2>
+<p id="joystick-presence" class="note">Joystick status is not loaded yet.</p>
 <p class="note">Live stick and button values from this Pi.
 The table updates while you move the controller.</p>
 <div class="table-wrap">
@@ -246,16 +247,7 @@ def _handler(live: LiveState):
                 self._send(200, content_type, body)
             elif path == "/api/state":
                 snapshot = live.snapshot()
-                current = live.get_config()
-                panel = configured_joystick_is_panel(
-                    current.joystick.path, current.joystick.name_contains
-                )
-                snapshot["joystick"] = {
-                    "path": current.joystick.path,
-                    "name_contains": current.joystick.name_contains,
-                    "panel": panel,
-                    "labels": panel_code_labels() if panel else {},
-                }
+                snapshot["joystick"] = live.joystick_view()
                 body = json.dumps(snapshot).encode("utf-8")
                 self._send(200, "application/json", body)
             elif path == "/api/config":
@@ -289,15 +281,7 @@ def _handler(live: LiveState):
                 body = json.dumps(mapping).encode("utf-8")
                 self._send(200, "application/json", body)
             elif path == "/api/serial":
-                limit = live.get_config().web.serial_limit
-                events = live.serial_monitor.snapshot()[-limit:]
-                body = json.dumps(
-                    {
-                        "owns_serial": live.owns_serial,
-                        "limit": limit,
-                        "events": events,
-                    }
-                ).encode("utf-8")
+                body = json.dumps(live.serial_view()).encode("utf-8")
                 self._send(200, "application/json", body)
             elif path == "/api/joysticks":
                 current = live.get_config()

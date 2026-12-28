@@ -586,6 +586,15 @@ function render() {
     configError.textContent = "";
   }
   document.getElementById("camera").textContent = state.selected_camera || "none";
+  const presence = document.getElementById("joystick-presence");
+  if (presence) {
+    if (state.joystick && state.joystick.present) {
+      const name = state.joystick.name ? ": " + state.joystick.name : "";
+      presence.textContent = "Joystick connected" + name + ".";
+    } else {
+      presence.textContent = "Joystick not connected.";
+    }
+  }
   const livePanel = !!(state.joystick && state.joystick.panel);
   const axes = document.getElementById("axes");
   axes.replaceChildren();
@@ -672,7 +681,8 @@ function renderSerial(payload) {
     body.append(row);
   }
 }
-async function tick() {
+let pollChain = Promise.resolve();
+async function runTick() {
   try {
     const response = await fetch("/api/state");
     state = await response.json();
@@ -685,6 +695,18 @@ async function tick() {
     if (response.ok) renderSerial(await response.json());
   } catch (err) {
     document.getElementById("serial-role").textContent = "Serial log unavailable";
+  }
+}
+function tick() {
+  const run = pollChain.then(runTick, runTick);
+  pollChain = run.catch(() => {});
+  return run;
+}
+async function poll() {
+  try {
+    await tick();
+  } finally {
+    window.setTimeout(poll, 250);
   }
 }
 function axisFields(name, axis) {
@@ -1893,5 +1915,4 @@ wireHelpTips();
 showTab((location.hash || "#joystick").slice(1));
 loadForm();
 loadYaml();
-tick();
-setInterval(tick, 250);
+poll();
