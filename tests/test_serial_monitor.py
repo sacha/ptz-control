@@ -1,5 +1,8 @@
+import logging
 import threading
+import time
 
+from ptz_controller.cameras import CameraBank
 from ptz_controller.serial_monitor import SerialMonitor, classify, take_frames
 from ptz_controller.serial_port import SerialPool
 
@@ -157,3 +160,50 @@ def test_monitor_failure_does_not_block_the_write(monkeypatch):
     write(frame)
     assert written == [frame]
     pool.release("/dev/ttyUSB0")
+
+
+def test_serial_rx_failure_logs_once(monkeypatch, caplog):
+    class FakeSerial:
+        def __init__(self, port, baud, **_kwargs):
+            return None
+
+        def write(self, data):
+            return len(data)
+
+        def flush(self):
+            return None
+
+        def close(self):
+            return None
+
+        @property
+        def in_waiting(self):
+            raise OSError(5, "Input/output error")
+
+        def read(self, count):
+            raise OSError(5, "Input/output error")
+
+    monkeypatch.setattr("serial.Serial", FakeSerial)
+    pool = SerialPool(SerialMonitor())
+    with caplog.at_level(logging.ERROR):
+        pool.acquire("/dev/ttyUSB0", 2400)
+        time.sleep(0.3)
+        pool.close()
+    assert caplog.text.count("serial monitor rx failed") == 1
+
+
+def test_camera_retry_failure_logs_once(caplog):
+    class Broken:
+        ready = False
+
+        def start(self):
+            raise RuntimeError("missing serial")
+
+    bank = CameraBank({"cam2": Broken()})
+    with caplog.at_level(logging.ERROR):
+        bank.ensure_started()
+        bank._last_ensure = 0.0
+        bank.ensure_started()
+        bank._last_ensure = 0.0
+        bank.ensure_started()
+    assert caplog.text.count("camera retry failed id=cam2") == 1

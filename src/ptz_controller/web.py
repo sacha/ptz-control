@@ -215,6 +215,11 @@ def _apply_saved(live: LiveState, config) -> None:
 def _handler(live: LiveState):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt: str, *args) -> None:
+            # The debug page polls /api/state and /api/serial every 250 ms.
+            # Logging those successes fills the journal on the SD card.
+            path = urlparse(self.path).path
+            if path in {"/api/state", "/api/serial"} and args and str(args[1]) == "200":
+                return
             logger.info("web " + fmt, *args)
 
         def do_GET(self) -> None:
