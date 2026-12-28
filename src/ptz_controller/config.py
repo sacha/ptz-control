@@ -20,7 +20,7 @@ from ptz_controller.actions import (
     MacroStep,
 )
 from ptz_controller.companion import ENDPOINTS, CompanionAction, CompanionConnection
-from ptz_controller.protocols.visca_profiles import MANUFACTURERS, resolve_identity
+from ptz_controller.protocols.visca_profiles import MANUFACTURERS, resolve_identity, visca_profile
 
 EDGES = {"press", "down", "up", "hold"}
 SERIAL_PROTOCOLS = {"pelco_d", "pelco_p", "visca_serial"}
@@ -235,7 +235,8 @@ def loads_config(text: str) -> AppConfig:
         if default not in ids:
             raise ConfigError(f"default_camera {default!r} is not in cameras")
     companion = _companion(raw.get("companion") or {})
-    macros = _macros(raw.get("macros") or [], ids)
+    cameras_by_id = {camera.id: camera for camera in cameras}
+    macros = _macros(raw.get("macros") or [], cameras_by_id)
     return AppConfig(
         joystick=_joystick(raw["joystick"]),
         cameras=tuple(cameras),
@@ -243,7 +244,7 @@ def loads_config(text: str) -> AppConfig:
         station=_station(raw.get("station")),
         web=_web(raw.get("web")),
         companion=companion,
-        buttons=_buttons(raw.get("buttons") or [], companion, ids, macros),
+        buttons=_buttons(raw.get("buttons") or [], companion, cameras_by_id, macros),
         serial_ports=serial_ports,
         macros=macros,
     )
@@ -254,8 +255,42 @@ def save_config_text(path: str | Path, text: str) -> AppConfig:
     target = Path(path)
     payload = text if text.endswith("\n") else text + "\n"
     temporary = target.with_name(target.name + ".tmp")
-    temporary.write_text(payload, encoding="utf-8")
+    mode = 0o660
+    uid: int | None = None
+    gid: int | None = None
+    if target.exists():
+        info = target.stat()
+        mode = info.st_mode & 0o777
+        uid = info.st_uid
+        gid = info.st_gid
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+    fd = os.open(temporary, flags, mode)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+    except Exception:
+        try:
+            temporary.unlink()
+        except OSError:
+            pass
+        raise
+    os.chmod(temporary, mode)
+    if uid is not None and gid is not None:
+        try:
+            os.chown(temporary, uid, gid)
+        except OSError:
+            pass
     os.replace(temporary, target)
+    try:
+        dir_fd = os.open(target.parent, os.O_RDONLY)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
+    except OSError:
+        pass
     return config
 
 
@@ -347,6 +382,16 @@ def dump_config_mapping(data: object) -> str:
 
 def save_config_mapping(path: str | Path, data: object) -> AppConfig:
     return save_config_text(path, dump_config_mapping(data))
+
+
+def save_serial_limit(path: str | Path, limit: object) -> AppConfig:
+    """Change only web.serial_limit, using the file as it is on disk now."""
+
+    mapping = load_form_config_mapping(path)
+    web = dict(mapping.get("web") or {})
+    web["serial_limit"] = limit
+    mapping["web"] = web
+    return save_config_mapping(path, mapping)
 
 
 def _joystick(raw: object) -> JoystickConfig:
@@ -788,13 +833,13 @@ def _action(name: str, raw: object, connections: dict[str, CompanionConnection])
     )
 
 
-def _macros(raw: object, camera_ids: set[str]) -> tuple[Macro, ...]:
+def _macros(raw: object, cameras: dict[str, CameraConfig]) -> tuple[Macro, ...]:
     if not isinstance(raw, list):
         raise ConfigError("macros must be a list")
     macros: list[Macro] = []
     seen: set[str] = set()
     for index, item in enumerate(raw):
-        macro = _macro(index, item, camera_ids)
+        macro = _macro(index, item, cameras)
         if macro.name in seen:
             raise ConfigError(f"macros[{index}] reuses name {macro.name!r}")
         seen.add(macro.name)
@@ -802,7 +847,7 @@ def _macros(raw: object, camera_ids: set[str]) -> tuple[Macro, ...]:
     return tuple(macros)
 
 
-def _macro(index: int, raw: object, camera_ids: set[str]) -> Macro:
+def _macro(index: int, raw: object, cameras: dict[str, CameraConfig]) -> Macro:
     where = f"macros[{index}]"
     data = _mapping(raw, where)
     _reject_unknown(data, {"name", "steps"}, where)
@@ -811,20 +856,20 @@ def _macro(index: int, raw: object, camera_ids: set[str]) -> Macro:
     if not isinstance(steps_raw, list) or not steps_raw:
         raise ConfigError(f"{where}.steps must be a non-empty list")
     steps = tuple(
-        _macro_step(where, step_index, item, camera_ids)
+        _macro_step(where, step_index, item, cameras)
         for step_index, item in enumerate(steps_raw)
     )
     return Macro(name=name, steps=steps)
 
 
 def _macro_step(
-    macro_where: str, index: int, raw: object, camera_ids: set[str]
+    macro_where: str, index: int, raw: object, cameras: dict[str, CameraConfig]
 ) -> MacroStep:
     where = f"{macro_where}.steps[{index}]"
     data = _mapping(raw, where)
     _reject_unknown(data, {"camera", "action", "preset", "pulse_ms", "step"}, where)
     camera = _str(data.get("camera"), f"{where}.camera")
-    if camera not in camera_ids:
+    if camera not in cameras:
         raise ConfigError(f"{where} references unknown camera {camera!r}")
     action = _str(data.get("action"), f"{where}.action")
     if action.count(":") != 1:
@@ -842,6 +887,8 @@ def _macro_step(
     if step is not None:
         step = _step_amount(step, f"{where}.step")
     _check_macro_step(where, target, preset, pulse, step)
+    if preset is not None:
+        _check_preset_for_camera(where, preset, cameras[camera])
     return MacroStep(camera=camera, action=action, preset=preset, pulse_ms=pulse, step=step)
 
 
@@ -893,7 +940,7 @@ def _check_macro_step(
 def _buttons(
     raw: object,
     companion: CompanionConfig,
-    camera_ids: set[str],
+    cameras: dict[str, CameraConfig],
     macros: tuple[Macro, ...],
 ) -> list[ButtonBinding]:
     if not isinstance(raw, list):
@@ -902,7 +949,7 @@ def _buttons(
     seen: dict[int, str] = {}
     macro_names = {macro.name for macro in macros}
     for index, item in enumerate(raw):
-        binding = _button(index, item, companion, camera_ids, macro_names)
+        binding = _button(index, item, companion, cameras, macro_names)
         if binding.code is not None:
             other = seen.get(binding.code)
             if other is not None:
@@ -918,7 +965,7 @@ def _button(
     index: int,
     raw: object,
     companion: CompanionConfig,
-    camera_ids: set[str],
+    cameras: dict[str, CameraConfig],
     macro_names: set[str],
 ) -> ButtonBinding:
     where = f"buttons[{index}]"
@@ -956,7 +1003,10 @@ def _button(
                 f"{where} companion binding does not take preset, pulse_ms, camera, or step"
             )
     elif kind == "ptz":
-        _check_ptz_binding(where, target, edge, preset, pulse, camera, camera_ids, step)
+        _check_ptz_binding(where, target, edge, preset, pulse, camera, set(cameras), step)
+        if preset is not None:
+            for item in cameras.values():
+                _check_preset_for_camera(where, preset, item)
     elif kind == "macro":
         if target not in macro_names:
             raise ConfigError(f"{where} references unknown macro {target!r}")
@@ -1003,6 +1053,8 @@ def _check_ptz_binding(
     if camera is not None:
         raise ConfigError(f"{where} does not take camera")
     if target in MODIFIER_PTZ:
+        if edge != "hold":
+            raise ConfigError(f"{where} {target} needs edge: hold")
         if preset is not None:
             raise ConfigError(f"{where} {target} does not take preset")
         if pulse is not None:
@@ -1157,6 +1209,21 @@ def _station_name(value: object, where: str) -> str:
     return text
 
 
+def _preset_bounds(camera: CameraConfig) -> tuple[int, int]:
+    if camera.protocol in PELCO_PROTOCOLS:
+        return 1, 255
+    profile = visca_profile(camera.manufacturer, camera.model)
+    return 0, profile.preset_max
+
+
+def _check_preset_for_camera(where: str, preset: int, camera: CameraConfig) -> None:
+    minimum, maximum = _preset_bounds(camera)
+    if not minimum <= preset <= maximum:
+        raise ConfigError(
+            f"{where}.preset must be {minimum}..{maximum} for camera {camera.id}"
+        )
+
+
 def update_axis_center(text: str, axis: str, center: int) -> str:
     """Set joystick.<axis>.center without rewriting the rest of the file."""
 
@@ -1206,8 +1273,36 @@ def update_axis_center(text: str, axis: str, center: int) -> str:
     return "".join(lines)
 
 
+def _strip_yaml_comment(line: str) -> str:
+    """Drop a trailing comment, keeping # that sits inside quotes."""
+
+    in_single = False
+    in_double = False
+    escaped = False
+    for index, char in enumerate(line):
+        if in_double:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_double = False
+            continue
+        if in_single:
+            if char == "'":
+                in_single = False
+            continue
+        if char == '"':
+            in_double = True
+        elif char == "'":
+            in_single = True
+        elif char == "#":
+            return line[:index]
+    return line
+
+
 def _yaml_key(line: str) -> tuple[int, str, bool] | None:
-    code = line.split("#", 1)[0]
+    code = _strip_yaml_comment(line)
     if "\t" in code:
         raise ConfigError("config must be indented with spaces")
     if not code.strip():

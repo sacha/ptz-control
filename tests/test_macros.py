@@ -221,7 +221,11 @@ buttons:
     dispatcher = Dispatcher(config.buttons, stick, _Companion(), config.macros)
     dispatcher.handle_key(10, 1, now=0)
     assert live.snapshot()["selected_camera"] == "cam1"
-    assert sock.sent[1][0][8:] == bytes.fromhex("8101043f0207ff")
+    unique_ip = []
+    for packet, _address in sock.sent:
+        if not unique_ip or unique_ip[-1] != packet:
+            unique_ip.append(packet)
+    assert unique_ip[1][8:] == bytes.fromhex("8101043f0207ff")
     assert pelco_frames == [bytes.fromhex("ff02000700030c")]
     assert visca_frames == [bytes.fromhex("8101043f0201ff")]
 

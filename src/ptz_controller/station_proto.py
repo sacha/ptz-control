@@ -139,6 +139,9 @@ def decode(data: bytes) -> MotionPacket | ActionPacket | StatusPacket | PollPack
         if offset + 8 != len(data):
             raise ValueError("truncated motion packet")
         pan, tilt, zoom, focus, iris = struct.unpack_from(">hhhbb", data, offset)
+        for axis in (pan, tilt, zoom):
+            if not -SCALE <= axis <= SCALE:
+                raise ValueError("axis out of range")
         return MotionPacket(
             station,
             seq,

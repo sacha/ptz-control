@@ -253,9 +253,13 @@ def test_save_modifier_uses_existing_preset_store_on_every_protocol():
         bytes.fromhex("8101043f0201ff"),
         bytes.fromhex("8101043f0101ff"),
     ]
-    assert visca_ip_sock.sent[0] == bytes.fromhex("020000010000000001")
-    assert visca_ip_sock.sent[1][8:] == bytes.fromhex("8101043f0201ff")
-    assert visca_ip_sock.sent[2][8:] == bytes.fromhex("8101043f0101ff")
+    unique_ip = []
+    for packet in visca_ip_sock.sent:
+        if not unique_ip or unique_ip[-1] != packet:
+            unique_ip.append(packet)
+    assert unique_ip[0] == bytes.fromhex("020000010000000001")
+    assert unique_ip[1][8:] == bytes.fromhex("8101043f0201ff")
+    assert unique_ip[2][8:] == bytes.fromhex("8101043f0101ff")
 
 
 def test_http_client_posts_documented_press_path():
@@ -386,7 +390,11 @@ def test_step_uses_existing_movement_commands_on_every_protocol(action, motion):
     assert pelco_d_frames == want_d
     assert pelco_p_frames == want_p
     assert visca_frames == want_v
-    payloads = [packet[8:] for packet in visca_ip_sock.sent[1:]]
+    unique_ip = []
+    for packet in visca_ip_sock.sent:
+        if not unique_ip or unique_ip[-1] != packet:
+            unique_ip.append(packet)
+    payloads = [packet[8:] for packet in unique_ip[1:]]
     assert payloads == want_v
     assert action in STEP_DIRECTION
 

@@ -39,6 +39,7 @@ PAYLOAD_CONTROL = 0x0200
 PAYLOAD_CONTROL_REPLY = 0x0201
 CONTROL_RESET = b"\x01"
 DEFAULT_PORT = 52381
+SEND_COPIES = 3
 
 
 def encode_packet(payload: bytes, sequence: int, payload_type: int = PAYLOAD_COMMAND) -> bytes:
@@ -84,11 +85,13 @@ class ViscaIP(ViscaSerial):
         return self._sock is not None
 
     def start(self) -> None:
+        if self._sock is not None:
+            return
         sock = self._socket_factory()
         reset = encode_packet(CONTROL_RESET, 0, PAYLOAD_CONTROL)
         try:
             logger.info("visca-ip reset host=%s port=%s", self.host, self.ip_port)
-            sock.sendto(reset, (self.host, self.ip_port))
+            self._sendto(sock, reset)
         except Exception:
             sock.close()
             raise
@@ -109,9 +112,32 @@ class ViscaIP(ViscaSerial):
         sequence = 0 if payload_type == PAYLOAD_CONTROL else self._seq
         packet = encode_packet(payload, sequence, payload_type)
         logger.debug("visca-ip %s", packet.hex())
-        self._sock.sendto(packet, (self.host, self.ip_port))
+        try:
+            self._sendto(self._sock, packet)
+        except OSError:
+            self.close()
+            raise
         if payload_type != PAYLOAD_CONTROL:
-            self._seq = (self._seq + 1) & 0xFFFFFFFF
+            nxt = self._seq + 1
+            if nxt > 0xFFFFFFFF:
+                reset = encode_packet(CONTROL_RESET, 0, PAYLOAD_CONTROL)
+                self._sendto(self._sock, reset)
+                self._seq = 1
+            else:
+                self._seq = nxt
+
+    def _sendto(self, sock: object, packet: bytes) -> None:
+        last_error: OSError | None = None
+        sent = False
+        for _ in range(SEND_COPIES):
+            try:
+                sock.sendto(packet, (self.host, self.ip_port))
+                sent = True
+            except OSError as exc:
+                last_error = exc
+        if not sent:
+            assert last_error is not None
+            raise last_error
 
     def apply(self, motion: Motion, *, stop_axes: bool = False) -> None:
         # ViscaSerial.apply emits through the writer set to _send_command.
