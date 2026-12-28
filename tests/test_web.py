@@ -137,7 +137,11 @@ def test_config_backup_download_and_restore(tmp_path):
             disposition = response.headers.get("Content-Disposition", "")
             assert response.status == 200
             assert response.headers.get_content_type() == "text/yaml"
-        assert backup == original
+        assert "password:" not in backup
+        assert "secret:" not in backup
+        assert "change-me-web" not in backup
+        assert "change-me-station" not in backup
+        assert "repeat_hz: 10" in backup
         assert "attachment" in disposition
         assert "ptz-controller-config.yaml" in disposition
         changed = original.replace("repeat_hz: 10", "repeat_hz: 12")
@@ -156,7 +160,11 @@ def test_config_backup_download_and_restore(tmp_path):
         )
         with urllib.request.urlopen(restore) as response:
             assert response.status == 204
-        assert path.read_text(encoding="utf-8") == original
+        restored = path.read_text(encoding="utf-8")
+        assert restored == original
+        assert load_config(path).web.password == "change-me-web"
+        assert load_config(path).station is not None
+        assert load_config(path).station.secret == "change-me-station"
         assert load_config(path).joystick.repeat_hz == 10
         bad = urllib.request.Request(
             f"http://127.0.0.1:{port}/api/config",
@@ -185,16 +193,18 @@ def test_config_backup_download_and_restore(tmp_path):
 
 def test_config_backup_downloads_invalid_file(tmp_path):
     path = tmp_path / "config.yaml"
-    original = "joystick: [\n"
+    original = "joystick: [\nweb:\n  password: change-me-web\n"
     path.write_text(original, encoding="utf-8")
-    live = LiveState(load_config(EXAMPLE), path)
+    live = LiveState(load_config(EXAMPLE), path, config_error="config is not valid YAML")
     httpd, port = _serve(live)
     try:
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/config/backup") as response:
             backup = response.read().decode()
             disposition = response.headers.get("Content-Disposition", "")
             assert response.status == 200
-        assert backup == original
+        assert "password:" not in backup
+        assert "change-me-web" not in backup
+        assert "joystick: [" in backup
         assert "attachment" in disposition
         assert path.read_text(encoding="utf-8") == original
     finally:
@@ -281,6 +291,10 @@ def test_form_save_writes_service_config(tmp_path):
         assert "deadzone: 0.12" in yaml_text
         assert "serial_owner: pi-1" in yaml_text
         assert "baud: 9600" in yaml_text
+        assert "password" not in yaml_text
+        assert "secret" not in yaml_text
+        assert saved.web.password == "change-me-web"
+        assert saved.station.secret == "change-me-station"
     finally:
         httpd.shutdown()
         httpd.server_close()
@@ -297,6 +311,8 @@ joystick:
   zoom: {code: null, deadzone: 0.1, expo: 0.2}
 cameras:
   - {id: cam2, protocol: pelco_d, address: 2, port: /dev/ttyUSB0, baud: 2400}
+web:
+  password: change-me-web
 """,
         encoding="utf-8",
     )
@@ -390,6 +406,8 @@ joystick:
   pan: {code: ABS_X, fine_code: ABS_RX, deadzone: 0.08, expo: 0.3}
   tilt: {code: ABS_Y, fine_code: ABS_RY, deadzone: 0.08, expo: 0.3}
   zoom: {code: ABS_Z, fine_code: ABS_RZ, deadzone: 0.1, expo: 0.2}
+web:
+  password: change-me-web
 """,
         encoding="utf-8",
     )
@@ -458,6 +476,8 @@ joystick:
 cameras: []
 buttons:
   - {name: one, code: 304, edge: press, action: ptz:home}
+web:
+  password: change-me-web
 """,
         encoding="utf-8",
     )
@@ -735,11 +755,13 @@ FORM_HELP_KEYS = (
     "station_port",
     "station_listen",
     "station_hold",
+    "station_secret",
     "section_web",
     "web_enabled",
     "web_host",
     "web_port",
     "web_serial_limit",
+    "web_password",
     "section_companion",
     "companion_timeout",
     "section_connections",
@@ -815,10 +837,12 @@ FORM_FIELD_HELP = (
     ('field("serial UDP port", sport, "station_port")', "station_port"),
     ('field("listen host", listen, "station_listen")', "station_listen"),
     ('field("hold seconds", hold, "station_hold")', "station_hold"),
+    ('field("station secret", stationSecret, "station_secret")', "station_secret"),
     ('field("enabled", webOn, "web_enabled")', "web_enabled"),
     ('field("host", webHost, "web_host")', "web_host"),
     ('field("port", webPort, "web_port")', "web_port"),
     ('field("serial commands shown", serialLimit, "web_serial_limit")', "web_serial_limit"),
+    ('field("password", webPassword, "web_password")', "web_password"),
     ('field("timeout seconds", timeout, "companion_timeout")', "companion_timeout"),
     ('field("host", host, "companion_host")', "companion_host"),
     ('field("port", port, "companion_port")', "companion_port"),

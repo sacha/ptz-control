@@ -285,10 +285,11 @@ def run_station_socket(
         poll_to = destination
         if owner is None and current.station is not None:
             poll_to = (current.station.serial_host, current.station.serial_port)
+        secret = station_secret(live)
         if owner is None and poll_to is not None and time.monotonic() >= poll_at:
             try:
-                sock.sendto(encode_poll(live.station_id(), 0), poll_to)
-            except OSError as exc:
+                sock.sendto(encode_poll(live.station_id(), 0, secret), poll_to)
+            except (OSError, ValueError) as exc:
                 logger.warning("station poll failed: %s", exc)
             poll_at = time.monotonic() + 1.0
         try:
@@ -301,7 +302,7 @@ def run_station_socket(
             logger.warning("station socket closed")
             break
         try:
-            message = decode(data)
+            message = decode(data, secret)
         except ValueError as exc:
             logger.debug("dropped station packet from %s: %s", addr, exc)
             continue
@@ -315,8 +316,8 @@ def run_station_socket(
                 views = owner.lease_views(time.monotonic())
                 live.set_leases(_lease_dicts(views))
                 try:
-                    sock.sendto(encode_status(owner.station_id, views), addr)
-                except OSError as exc:
+                    sock.sendto(encode_status(owner.station_id, views, secret), addr)
+                except (OSError, ValueError) as exc:
                     logger.warning("station reply failed: %s", exc)
         elif isinstance(message, StatusPacket):
             live.set_leases(_lease_dicts(message.leases))
@@ -333,8 +334,15 @@ def _lease_dicts(views) -> list[dict]:
     ]
 
 
-def encode_command(packet: MotionPacket | ActionPacket) -> bytes:
-    return encode(packet)
+def station_secret(live: LiveState) -> str:
+    config = live.get_config()
+    if config.station is None or not config.station.secret:
+        return ""
+    return config.station.secret
+
+
+def encode_command(packet: MotionPacket | ActionPacket, secret: str) -> bytes:
+    return encode(packet, secret)
 
 
 def _clamp_axis(value: float) -> float:

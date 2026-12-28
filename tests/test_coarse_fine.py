@@ -106,6 +106,7 @@ web:
   enabled: true
   host: 127.0.0.1
   port: {port}
+  password: change-me-web
 buttons: []
 """
 
@@ -302,6 +303,7 @@ web:
   enabled: true
   host: 127.0.0.1
   port: {port}
+  password: change-me-web
 buttons: []
 """,
         encoding="utf-8",

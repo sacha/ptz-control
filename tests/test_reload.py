@@ -11,6 +11,8 @@ from evdev.device import AbsInfo
 from ptz_controller.service import _axis_value, _raw_values, serve
 from ptz_controller.station_proto import encode_poll
 
+STATION_SECRET = "change-me-station"
+
 
 class FakeStick:
     def __init__(self, path: str, values: dict[int, int]) -> None:
@@ -116,6 +118,7 @@ default_camera: astra
   enabled: true
   host: 127.0.0.1
   port: {listen_port}
+  password: change-me-web
 {button_block}"""
 
 
@@ -342,6 +345,7 @@ def test_station_settings_reload_without_restart(tmp_path, monkeypatch):
   serial_port: {udp_port}
   listen_host: 127.0.0.1
   hold_seconds: 0.4
+  secret: change-me-station
 """
     path = tmp_path / "config.yaml"
     path.write_text(_config(web_port, station=station, pan_code="0"), encoding="utf-8")
@@ -350,7 +354,7 @@ def test_station_settings_reload_without_restart(tmp_path, monkeypatch):
     probe.settimeout(1.0)
     try:
         _wait_for(f"http://127.0.0.1:{web_port}/api/state")
-        probe.sendto(encode_poll("pi-2", 0), ("127.0.0.1", udp_port))
+        probe.sendto(encode_poll("pi-2", 0, STATION_SECRET), ("127.0.0.1", udp_port))
         data, _addr = probe.recvfrom(2048)
         assert data.startswith(b"PTZ1")
         mapping = json.load(urllib.request.urlopen(f"http://127.0.0.1:{web_port}/api/config.json"))
@@ -364,11 +368,11 @@ def test_station_settings_reload_without_restart(tmp_path, monkeypatch):
         assert state["serial_port"] == next_udp
         assert state["owns_serial"] is True
         assert state["restart_required"] is False
-        probe.sendto(encode_poll("pi-2", 0), ("127.0.0.1", next_udp))
+        probe.sendto(encode_poll("pi-2", 0, STATION_SECRET), ("127.0.0.1", next_udp))
         data, _addr = probe.recvfrom(2048)
         assert data.startswith(b"PTZ1")
         probe.settimeout(0.3)
-        probe.sendto(encode_poll("pi-2", 0), ("127.0.0.1", udp_port))
+        probe.sendto(encode_poll("pi-2", 0, STATION_SECRET), ("127.0.0.1", udp_port))
         try:
             probe.recvfrom(2048)
             raise AssertionError("old station UDP port still answered")

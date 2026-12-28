@@ -57,6 +57,13 @@ def _read_http_headers(sock: socket.socket) -> tuple[str, bytes]:
     return header.decode("iso-8859-1"), bytes(rest)
 
 
+def _basic() -> str:
+    import base64
+
+    token = base64.b64encode(b"ptz:change-me-web").decode("ascii")
+    return token
+
+
 def _ws_connect(port: int) -> _WsClient:
     sock = socket.create_connection(("127.0.0.1", port), timeout=2)
     key = base64.b64encode(os.urandom(16)).decode("ascii")
@@ -67,6 +74,7 @@ def _ws_connect(port: int) -> _WsClient:
         f"Connection: Upgrade\r\n"
         f"Sec-WebSocket-Key: {key}\r\n"
         f"Sec-WebSocket-Version: 13\r\n"
+        f"Authorization: Basic {_basic()}\r\n"
         f"\r\n"
     )
     sock.sendall(request.encode("ascii"))

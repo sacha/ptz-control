@@ -35,6 +35,7 @@ from ptz_controller.station import (
     encode_command,
     publish_leases,
     run_station_socket,
+    station_secret,
 )
 from ptz_controller.web import start_web
 
@@ -182,7 +183,7 @@ def serve(config_path: str, stop: threading.Event) -> None:
                     return
                 try:
                     sock.sendto(
-                        encode_command(packet),
+                        encode_command(packet, station_secret(live)),
                         (current.station.serial_host, current.station.serial_port),
                     )
                 except OSError as exc:
