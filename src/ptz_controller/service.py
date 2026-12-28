@@ -244,9 +244,11 @@ def serve(config_path: str, stop: threading.Event) -> None:
                 device = open_joystick(current.joystick)
             except (DeviceNotFound, OSError) as exc:
                 logger.warning("joystick not ready: %s", exc)
+                live.set_joystick(present=False)
                 _ensure_cameras(owner)
                 _sleep(2.0, stop)
                 continue
+            _note_joystick_open(live, device)
             try:
                 _session(device, live, stick, mapper, trigger, owner, control, stop)
             except OSError as exc:
@@ -256,6 +258,7 @@ def serve(config_path: str, stop: threading.Event) -> None:
                 logger.exception("joystick session failed")
                 _sleep(1.0, stop)
             finally:
+                live.set_joystick(present=False)
                 try:
                     device.close()
                 except OSError:
@@ -752,6 +755,19 @@ def _session_timeout(repeat_hz: float) -> float:
     if not math.isfinite(repeat_hz) or repeat_hz <= 0:
         return 0.05
     return min(0.05, max(0.01, 1.0 / repeat_hz))
+
+
+def _note_joystick_open(live: LiveState, device: object) -> None:
+    info = getattr(device, "info", None)
+    vendor = getattr(info, "vendor", None)
+    product = getattr(info, "product", None)
+    name = getattr(device, "name", None)
+    live.set_joystick(
+        present=True,
+        name=name if isinstance(name, str) else None,
+        vendor=int(vendor) if isinstance(vendor, int) else None,
+        product=int(product) if isinstance(product, int) else None,
+    )
 
 
 def _sleep(seconds: float, stop: threading.Event) -> None:
