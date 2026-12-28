@@ -921,3 +921,21 @@ def test_form_save_writes_macros(tmp_path):
         httpd.shutdown()
         httpd.server_close()
 
+
+def test_state_and_serial_polls_are_not_logged(tmp_path, caplog):
+    path = tmp_path / "config.yaml"
+    path.write_text(EXAMPLE.read_text(encoding="utf-8"), encoding="utf-8")
+    live = LiveState(load_config(path), path)
+    httpd, port = _serve(live)
+    try:
+        with caplog.at_level("INFO"):
+            urllib.request.urlopen(f"http://127.0.0.1:{port}/api/state").read()
+            urllib.request.urlopen(f"http://127.0.0.1:{port}/api/serial").read()
+            urllib.request.urlopen(f"http://127.0.0.1:{port}/api/config").read()
+        assert "GET /api/state" not in caplog.text
+        assert "GET /api/serial" not in caplog.text
+        assert "GET /api/config" in caplog.text
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+

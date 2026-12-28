@@ -164,12 +164,16 @@ class SerialPool:
             logger.exception("serial monitor tx failed port=%s", port)
 
     def _read_loop(self, port: str, stop: threading.Event) -> None:
-        while not stop.wait(0.05):
+        failed = False
+        while not stop.wait(1.0 if failed else 0.05):
             try:
                 data = self._read_waiting(port)
             except Exception:
-                logger.exception("serial monitor rx failed port=%s", port)
+                if not failed:
+                    logger.exception("serial monitor rx failed port=%s", port)
+                    failed = True
                 continue
+            failed = False
             if not data or self._monitor is None:
                 continue
             try:

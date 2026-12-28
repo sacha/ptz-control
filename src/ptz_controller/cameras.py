@@ -26,6 +26,7 @@ class CameraBank:
         self._last_ensure = 0.0
         self._lock = threading.Lock()
         self._closed = False
+        self._retry_logged: set[str] = set()
 
     def start(self) -> None:
         with self._lock:
@@ -50,7 +51,11 @@ class CameraBank:
                 try:
                     device.start()
                 except Exception:
-                    logger.exception("camera retry failed id=%s", name)
+                    if name not in self._retry_logged:
+                        logger.exception("camera retry failed id=%s", name)
+                        self._retry_logged.add(name)
+                    continue
+                self._retry_logged.discard(name)
 
     def close(self) -> None:
         with self._lock:
