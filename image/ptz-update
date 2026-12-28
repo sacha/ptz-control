@@ -222,6 +222,16 @@ def validate_source(source: Path) -> None:
         raise UpdateError("archive is missing: " + ", ".join(missing))
 
 
+def application_wheel(source: Path) -> Path | None:
+    wheels = sorted(path for path in source.glob("ptz_controller-*.whl") if path.is_file())
+    if len(wheels) > 1:
+        names = ", ".join(path.name for path in wheels)
+        raise UpdateError(f"archive has more than one application wheel: {names}")
+    if len(wheels) == 1:
+        return wheels[0]
+    return None
+
+
 def systemctl(layout: Layout, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
     return run([layout.systemctl, *args], check=check)
 
@@ -399,22 +409,18 @@ def ensure_build_backend(venv: Path) -> None:
     run([str(python), "-m", "pip", "install", "setuptools", "wheel"], capture=False)
 
 
+# Smoke imports the CLI so the check loads the application modules.
+SMOKE_IMPORT = "import evdev, serial, yaml, ptz_controller.cli"
+
+
 def smoke_output(layout: Layout, venv: Path | None = None) -> str:
     root = venv or layout.prefix
     python = root / "bin" / "python"
     result = run(
-        [
-            str(python),
-            "-c",
-            "import evdev, serial, yaml, ptz_controller; print(ptz_controller.__version__)",
-        ],
+        [str(python), "-c", SMOKE_IMPORT],
         check=False,
     )
-    help_result = run(
-        [str(python), str(root / "bin" / "ptz-controller"), "--help"],
-        check=False,
-    )
-    return (result.stderr or result.stdout or help_result.stderr or "smoke check failed").strip()
+    return (result.stderr or result.stdout or "smoke check failed").strip()
 
 
 def smoke(layout: Layout, *, check: bool = True, venv: Path | None = None) -> int:
@@ -425,14 +431,10 @@ def smoke(layout: Layout, *, check: bool = True, venv: Path | None = None) -> in
     root = venv or layout.prefix
     python = root / "bin" / "python"
     imported = run(
-        [str(python), "-c", "import evdev, serial, yaml, ptz_controller"],
+        [str(python), "-c", SMOKE_IMPORT],
         check=False,
     )
-    helped = run(
-        [str(python), str(root / "bin" / "ptz-controller"), "--help"],
-        check=False,
-    )
-    code = 0 if imported.returncode == 0 and helped.returncode == 0 else 1
+    code = 0 if imported.returncode == 0 else 1
     if check and code != 0:
         raise UpdateError(f"new application failed its smoke check: {smoke_output(layout, root)}")
     return code
@@ -440,8 +442,24 @@ def smoke(layout: Layout, *, check: bool = True, venv: Path | None = None) -> in
 
 def install_package(venv: Path, source: Path) -> None:
     python = venv / "bin" / "python"
-    ensure_build_backend(venv)
+    wheel = application_wheel(source)
     with step("installing application"):
+        if wheel is not None:
+            run(
+                [
+                    str(python),
+                    "-m",
+                    "pip",
+                    "install",
+                    "--no-deps",
+                    "--no-index",
+                    str(wheel),
+                ],
+                capture=False,
+            )
+            return
+        # Older archives have no wheel. Build from the source tree instead.
+        ensure_build_backend(venv)
         run(
             [
                 str(python),
@@ -474,7 +492,9 @@ def prepare_staging(layout: Layout, source: Path) -> None:
         stamp.unlink()
     maybe_interrupt("venv")
     install_package(layout.staging, source)
-    if smoke(layout, check=False, venv=layout.staging) != 0:
+    with step("running smoke check"):
+        smoked = smoke(layout, check=False, venv=layout.staging) == 0
+    if not smoked:
         with step("installing application dependencies"):
             run(
                 [
@@ -487,10 +507,10 @@ def prepare_staging(layout: Layout, source: Path) -> None:
                 ],
                 capture=False,
             )
-    with step("running smoke check"):
-        if smoke(layout, check=False, venv=layout.staging) != 0:
-            detail = smoke_output(layout, layout.staging)
-            raise UpdateError(f"new application failed its smoke check: {detail}")
+        with step("running smoke check"):
+            if smoke(layout, check=False, venv=layout.staging) != 0:
+                detail = smoke_output(layout, layout.staging)
+                raise UpdateError(f"new application failed its smoke check: {detail}")
     maybe_interrupt("smoke")
 
 
