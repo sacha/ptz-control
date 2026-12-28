@@ -48,6 +48,26 @@ class LiveState:
         self.joystick_open_name: str | None = None
         self.joystick_vendor: int | None = None
         self.joystick_product: int | None = None
+        self._rev = 0
+        self._rev_cond = threading.Condition()
+        self.serial_monitor.set_on_change(self.note_change)
+
+    def note_change(self) -> None:
+        """Wake websocket publishers after live state or serial traffic changes."""
+
+        with self._rev_cond:
+            self._rev += 1
+            self._rev_cond.notify_all()
+
+    def revision(self) -> int:
+        with self._rev_cond:
+            return self._rev
+
+    def wait_revision(self, last: int, timeout: float | None = None) -> int:
+        with self._rev_cond:
+            if self._rev == last:
+                self._rev_cond.wait(timeout)
+            return self._rev
 
     def get_config(self) -> AppConfig:
         with self._lock:
@@ -67,23 +87,42 @@ class LiveState:
         fine_active: bool = False,
     ) -> None:
         with self._lock:
+            next_fine = dict(fine_raw) if fine_raw is not None else self.fine_raw
+            changed = (
+                self.raw != raw
+                or self.calibrated != calibrated
+                or self.fine_raw != next_fine
+                or self.fine_active != fine_active
+            )
+            if not changed:
+                return
             self.raw = dict(raw)
             self.calibrated = dict(calibrated)
             if fine_raw is not None:
                 self.fine_raw = dict(fine_raw)
             self.fine_active = fine_active
+        self.note_change()
 
     def set_button(self, code: int, value: int) -> None:
         with self._lock:
+            if self.button_values.get(code) == value:
+                return
             self.button_values[code] = value
+        self.note_change()
 
     def set_selected(self, camera_id: str | None) -> None:
         with self._lock:
+            if self.selected_camera == camera_id:
+                return
             self.selected_camera = camera_id
+        self.note_change()
 
     def set_leases(self, leases: list[dict]) -> None:
         with self._lock:
+            if self.leases == leases:
+                return
             self.leases = leases
+        self.note_change()
 
     def set_joystick(
         self,
@@ -96,15 +135,22 @@ class LiveState:
         """Record the joystick the control loop currently has open, or that it is gone."""
 
         with self._lock:
+            next_name = name if present else None
+            next_vendor = vendor if present else None
+            next_product = product if present else None
+            changed = (
+                self.joystick_present != present
+                or self.joystick_open_name != next_name
+                or self.joystick_vendor != next_vendor
+                or self.joystick_product != next_product
+            )
+            if not changed:
+                return
             self.joystick_present = present
-            if present:
-                self.joystick_open_name = name
-                self.joystick_vendor = vendor
-                self.joystick_product = product
-            else:
-                self.joystick_open_name = None
-                self.joystick_vendor = None
-                self.joystick_product = None
+            self.joystick_open_name = next_name
+            self.joystick_vendor = next_vendor
+            self.joystick_product = next_product
+        self.note_change()
 
     def joystick_view(self) -> dict:
         """Joystick identity for the debug page, without scanning input devices."""
@@ -154,6 +200,7 @@ class LiveState:
                 self.selected_camera = ids[0] if ids else None
             serial_limit = config.web.serial_limit
         self.serial_monitor.set_limit(serial_limit)
+        self.note_change()
 
     def mark_control_started(self, config: AppConfig) -> None:
         with self._lock:
@@ -161,6 +208,7 @@ class LiveState:
             self.started_station = config.station
             self.control_enabled = True
             self.config_error = None
+        self.note_change()
 
     def restart_required(self) -> bool:
         with self._lock:

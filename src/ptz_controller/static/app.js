@@ -681,33 +681,41 @@ function renderSerial(payload) {
     body.append(row);
   }
 }
-let pollChain = Promise.resolve();
-async function runTick() {
-  try {
-    const response = await fetch("/api/state");
-    state = await response.json();
+let liveSocket = null;
+let liveStarted = false;
+function applyLive(payload) {
+  if (!payload) return;
+  if (payload.state) {
+    state = payload.state;
     render();
-  } catch (err) {
+  }
+  if (payload.serial) renderSerial(payload.serial);
+}
+function openLiveSocket() {
+  if (liveSocket && liveSocket.readyState !== WebSocket.CLOSED) return;
+  const scheme = location.protocol === "https:" ? "wss://" : "ws://";
+  const socket = new WebSocket(scheme + location.host + "/ws");
+  liveSocket = socket;
+  socket.addEventListener("message", (event) => {
+    try {
+      applyLive(JSON.parse(event.data));
+    } catch (err) {
+      setMsg("State unavailable");
+    }
+  });
+  socket.addEventListener("close", () => {
+    if (liveSocket === socket) liveSocket = null;
+    if (liveStarted) window.setTimeout(openLiveSocket, 1000);
+  });
+  socket.addEventListener("error", () => {
     setMsg("State unavailable");
-  }
-  try {
-    const response = await fetch("/api/serial");
-    if (response.ok) renderSerial(await response.json());
-  } catch (err) {
     document.getElementById("serial-role").textContent = "Serial log unavailable";
-  }
+  });
 }
-function tick() {
-  const run = pollChain.then(runTick, runTick);
-  pollChain = run.catch(() => {});
-  return run;
-}
-async function poll() {
-  try {
-    await tick();
-  } finally {
-    window.setTimeout(poll, 250);
-  }
+function startLive() {
+  if (liveStarted) return;
+  liveStarted = true;
+  openLiveSocket();
 }
 function axisFields(name, axis) {
   const box = document.createElement("fieldset");
@@ -1735,7 +1743,6 @@ async function saveSerialLimit() {
   if (saved.ok) {
     await loadForm();
     await loadYaml();
-    tick();
   }
 }
 async function loadYaml() {
@@ -1757,7 +1764,6 @@ async function saveForm() {
   if (response.ok) {
     await loadForm();
     await loadYaml();
-    tick();
   }
 }
 async function saveYaml() {
@@ -1768,7 +1774,6 @@ async function saveYaml() {
   setMsg(response.ok ? "Saved" : await response.text());
   if (response.ok) {
     await loadForm();
-    tick();
   }
 }
 async function backupConfig() {
@@ -1816,7 +1821,6 @@ async function restoreConfig(file) {
     if (response.ok) {
       await loadForm();
       await loadYaml();
-      tick();
     }
   } catch (err) {
     setMsg("Could not restore " + file.name, true);
@@ -1833,7 +1837,6 @@ async function setCenter(axis) {
   if (response.ok) {
     await loadForm();
     await loadYaml();
-    tick();
   }
 }
 function setAdvanced(on) {
@@ -1915,4 +1918,4 @@ wireHelpTips();
 showTab((location.hash || "#joystick").slice(1));
 loadForm();
 loadYaml();
-poll();
+startLive();
