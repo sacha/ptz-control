@@ -34,6 +34,7 @@ joystick:
   name_contains: "Side Panel"
   path: null
   # How often to resend pan/tilt/zoom while the stick is held, and a latched iris/focus.
+  # Must be a finite number greater than 0 and at most 100.
   repeat_hz: 10
   # Fine-axis speed as a decimal multiplier of coarse. 0.5 is half speed.
   # Must be a positive number. A file that omits this still loads as 0.5.
