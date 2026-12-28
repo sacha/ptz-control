@@ -40,11 +40,13 @@ A 2020 hands-on report of the same panel matches that and adds the details that 
 
 SDL identifies that deck as USB `0738:2218` (`USB_PRODUCT_MADCATZ_SAITEK_SIDE_PANEL_CONTROL_DECK` in `src/joystick/usb_ids.h`). Linux reports the same deck as `Mad Catz Saitek Side Panel Control Deck`. The measured control codes are in `src/ptz_controller/data/logitech-g-farm-sim-side-panel.yaml`. When the connected or configured joystick is that model, identified by the device name or USB id, the config form chooses axis and button codes from dropdowns that show those control names. A configured code that is not in the map stays a plain value; change it in advanced YAML. Other joysticks keep typed code fields. Confirm live values with `--dump-devices`.
 
-The panel has no focus rocker and no iris wheel. Focus and iris are button actions. The dial is two button codes, not an axis. The right stick button has no code of its own. It only toggles the stick between `ABS_X`/`ABS_Y`/`ABS_Z` (blue indicator) and `ABS_RX`/`ABS_RY`/`ABS_RZ` (red indicator).
+The panel has no focus rocker and no iris wheel. Focus and iris are button actions. The dial is two button codes, not an axis. The right stick button has no code of its own. It only toggles the stick between `ABS_X`/`ABS_Y`/`ABS_Z` (blue indicator) and `ABS_RX`/`ABS_RY`/`ABS_RZ` (red indicator). The recorded control names, codes, and how the web UI labels them are in [`docs/controller.md`](docs/controller.md).
 
 **Serial adapter.** The DTECH DT-5119 (Amazon ASIN B076WVFXN8, https://a.co/d/0ajhVoqn) is a USB to RS-422/RS-485 cable with an **FTDI FT232**. Raspberry Pi OS drives that with `ftdi_sio`, so it shows up as `/dev/ttyUSB*` and, stably, as `/dev/serial/by-id/usb-FTDI_FT232R_USB_UART_<serial>-if00-port0`. The config accepts either path. Nothing in the image is tied to one adapter serial number.
 
 ## Joystick mapping
+
+The physical controls, their codes, and the web UI labels for this panel are in [`docs/controller.md`](docs/controller.md). Axis and button actions are still chosen in config. The example file leaves those codes `null`.
 
 On the Pi, as a user in the `input` group (the service user `ptz` is):
 
@@ -499,7 +501,7 @@ The image is 64-bit Lite: Pi 3, 4, 5, and Zero 2 W. It is not a 32-bit image.
 
 ## What still needs the real panel and cameras
 
-- Which mapped control is pan, tilt, twist, coarse and fine, and which action each labeled button should run. The measured codes are in `src/ptz_controller/data/logitech-g-farm-sim-side-panel.yaml`. The right stick button itself has no code; confirm which set is blue and which is red with `--dump-devices`.
+- Which mapped control is pan, tilt, twist, coarse and fine, and which action each labeled button should run. The measured codes and web UI labels are in [`docs/controller.md`](docs/controller.md) and `src/ptz_controller/data/logitech-g-farm-sim-side-panel.yaml`. The right stick button itself has no code; confirm which set is blue and which is red with `--dump-devices`.
 - The sign of each axis (`invert`) and the resting raw value (`center`), if the stick does not sit on the kernel midpoint. The debug page can write `center` once the stick is plugged in and the axis code is set.
 - The FTDI adapter's `by-id` path, which Pi it is plugged into (`station.serial_owner` and `serial_host`), and the baud and address each camera is actually set to.
 - Whether a given camera honors Pelco-D or Pelco-P zoom speed `0x25`, VISCA speed caps, and FR7's preset numbering.
