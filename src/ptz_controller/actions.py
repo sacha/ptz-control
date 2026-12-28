@@ -215,6 +215,21 @@ class Dispatcher:
                     )
         self._macro_pulses = held
 
+    def cancel(self) -> None:
+        """Finish in-flight lens, step, and macro pulses so their stops still go out."""
+
+        for _due, binding in self._pulses:
+            if binding.target in LENS_DIRECTION:
+                axis, _direction = LENS_DIRECTION[binding.target]
+                self._set_lens(axis, 0)
+            elif binding.target in STEP_DIRECTION:
+                self._finish_step()
+        self._pulses = []
+        self._step_motion = None
+        for pulse in self._macro_pulses:
+            self._hub.motion_on_camera(pulse.camera, 0.0, 0.0, 0.0, 0, 0, active=False)
+        self._macro_pulses = []
+
     def _companion_edge(self, binding: ButtonBinding, value: int) -> None:
         if binding.edge == "hold":
             if value == 1:

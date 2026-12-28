@@ -217,14 +217,22 @@ class ViscaSerial:
 
     @property
     def ready(self) -> bool:
-        return self._writer is not None
+        if self._writer is None:
+            return False
+        if self._held and self._pool is not None and self.port:
+            return self._pool.is_open(self.port)
+        return True
 
     def start(self) -> None:
-        if self._held:
-            return
         if self._pool is not None:
             if not self.port:
                 raise RuntimeError("VISCA serial has no port")
+            if self._held and self._pool.is_open(self.port):
+                return
+            if self._held:
+                self._pool.release(self.port)
+                self._held = False
+                self._writer = None
             self._writer = self._pool.acquire(self.port, self.baud)
             self._held = True
             logger.info(
@@ -264,19 +272,38 @@ class ViscaSerial:
             self._held = False
             return
         if self._serial is not None:
-            self._serial.close()
+            try:
+                self._serial.close()
+            except Exception:
+                logger.exception("visca-serial close failed port=%s", self.port)
             self._serial = None
+            self._writer = None
 
     def _write_serial(self, payload: bytes) -> None:
         assert self._serial is not None
         self._serial.write(payload)
         self._serial.flush()
 
+    def _drop_after_error(self) -> None:
+        logger.warning("visca-serial lost port=%s; will retry", self.port)
+        try:
+            self.close()
+        except Exception:
+            logger.exception("visca-serial drop failed port=%s", self.port)
+            self._writer = None
+            self._held = False
+            self._serial = None
+
     def _emit(self, payload: bytes) -> None:
         if self._writer is None:
             raise RuntimeError("VISCA serial output is not started")
         logger.debug("visca-serial %s", payload.hex())
-        self._writer(payload)
+        try:
+            self._writer(payload)
+        except Exception:
+            if self._pool is not None or self._serial is not None:
+                self._drop_after_error()
+            raise
 
     def apply(self, motion: Motion, *, stop_axes: bool = False) -> None:
         for payload in self._session.commands_for(motion, stop_axes=stop_axes):

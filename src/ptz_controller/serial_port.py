@@ -119,12 +119,21 @@ class SerialPool:
                 held = self._ports.get(port)
                 if held is None:
                     raise RuntimeError(f"serial port {port} is closed")
-                ser = held[0]
-                ser.write(frame)
-                ser.flush()
+                ser, _refs, _baud, stop = held
+                try:
+                    ser.write(frame)
+                    ser.flush()
+                except Exception:
+                    logger.warning("serial write failed port=%s; will retry", port)
+                    self._close_locked(port, ser, stop)
+                    raise
             self._note_tx(port, frame)
 
         return write
+
+    def is_open(self, port: str) -> bool:
+        with self._lock:
+            return port in self._ports
 
     def release(self, port: str) -> None:
         with self._lock:

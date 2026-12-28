@@ -173,7 +173,7 @@ UDP, IPv4, version 1. Magic `PTZ1`. No authentication and no secret.
 | 5 | kind: `1` motion, `2` action, `3` status, `4` poll |
 | 6 | flags: bit 0 set means active |
 | 7 | station id, one length byte then UTF-8 (1..32 bytes) |
-| | sequence, uint32 big-endian. Duplicates and older sequence numbers are dropped per station and camera. |
+| | sequence, uint32 big-endian. Duplicates and older sequence numbers are dropped per station and camera. A station that restarts and begins again at 1 is accepted as a new sequence. |
 | | camera id, same length-prefixed form. Empty for status and poll. |
 
 Motion body: pan, tilt, zoom as int16 big-endian in units of 1/10000 (`0.5` is `5000`, range -10000..10000), then focus and iris as int8 `-1`, `0`, or `1`.

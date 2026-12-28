@@ -148,14 +148,22 @@ class PelcoP:
 
     @property
     def ready(self) -> bool:
-        return self._writer is not None
+        if self._writer is None:
+            return False
+        if self._held and self._pool is not None and self.port:
+            return self._pool.is_open(self.port)
+        return True
 
     def start(self) -> None:
-        if self._held:
-            return
         if self._pool is not None:
             if not self.port:
                 raise RuntimeError("Pelco-P has no serial port")
+            if self._held and self._pool.is_open(self.port):
+                return
+            if self._held:
+                self._pool.release(self.port)
+                self._held = False
+                self._writer = None
             self._writer = self._pool.acquire(self.port, self.baud)
             self._held = True
             logger.info(
@@ -190,19 +198,37 @@ class PelcoP:
             self._held = False
             return
         if self._serial is not None:
-            self._serial.close()
+            try:
+                self._serial.close()
+            except Exception:
+                logger.exception("pelco-p serial close failed port=%s", self.port)
             self._serial = None
+            self._writer = None
 
     def _write_serial(self, frame: bytes) -> None:
         assert self._serial is not None
         self._serial.write(frame)
         self._serial.flush()
 
+    def _drop_after_error(self) -> None:
+        logger.warning("pelco-p serial lost port=%s; will retry", self.port)
+        try:
+            self.close()
+        except Exception:
+            logger.exception("pelco-p drop failed port=%s", self.port)
+            self._writer = None
+            self._held = False
+            self._serial = None
+
     def _emit(self, frame: bytes) -> None:
         if self._writer is None:
             raise RuntimeError("Pelco-P output is not started")
         logger.debug("pelco-p %s", frame.hex())
-        self._writer(frame)
+        try:
+            self._writer(frame)
+        except Exception:
+            self._drop_after_error()
+            raise
 
     def _unsupported(self, feature: str) -> None:
         if feature not in self._warned:
